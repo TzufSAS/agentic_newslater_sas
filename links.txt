@@ -1,0 +1,18 @@
+blogs main website:
+https://blogs.sas.com/content/
+
+it contains many Topics, like cloud or Artificial Intelligence, etc.
+
+we need to scrape all the blogs under each topic.
+
+for example, here is the link for cloud topic:
+https://blogs.sas.com/content/topic/cloud/
+
+and here is the link for Artificial Intelligence topic:
+https://blogs.sas.com/content/topic/artificial-intelligence/
+
+
+sas communities articles:
+https://communities.sas.com/t5/SAS-Communities-Library/tkb-p/library
+
+note that we might need to paginate between pages. there is an indicator of last update for the articles (We are looking for 'yesterday')
