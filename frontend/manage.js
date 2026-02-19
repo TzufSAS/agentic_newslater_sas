@@ -227,12 +227,16 @@ async function handleSave(e) {
 }
 
 
-async function handleUnsubscribe() {
+async function handleUnsubscribe(e) {
+    if (e) e.preventDefault();
+
+    console.log("Unsubscribe clicked");
     if (!confirm("Are you sure you want to unsubscribe? You will stop receiving digest emails.")) {
         return;
     }
 
     try {
+        console.log("Sending unsubscribe request...");
         const response = await fetch("/api/unsubscribe", {
             method: "POST",
             headers: { "Content-Type": "application/json" },

@@ -92,3 +92,37 @@ def send_access_code(email: str, full_name: str) -> bool:
     except Exception as e:
         logger.error(f"Failed to send access code to {email}: {e}")
         return False
+
+
+# HMAC Configuration
+import hmac
+import hashlib
+import os
+
+SECRET_KEY = os.getenv("SECRET_KEY", "dev-secret-key-change-me").encode()
+
+
+def create_verification_token(email: str) -> str:
+    """Create a signed token for a verified email."""
+    # Token format: email:signature
+    signature = hmac.new(SECRET_KEY, email.encode(), hashlib.sha256).hexdigest()
+    return f"{email}:{signature}"
+
+
+def validate_verification_token(token: str) -> Optional[str]:
+    """
+    Validate the token. Returns the email if valid, None otherwise.
+    Matches the email against the signature using the secret key.
+    """
+    try:
+        if not token or ":" not in token:
+            return None
+        
+        email, signature = token.rsplit(":", 1)
+        expected_signature = hmac.new(SECRET_KEY, email.encode(), hashlib.sha256).hexdigest()
+        
+        if hmac.compare_digest(signature, expected_signature):
+            return email
+        return None
+    except Exception:
+        return None

@@ -23,7 +23,12 @@ from db.client import (
 )
 from api.interest_parser import generate_interest_profile
 from api.verification_email import send_verification_email
-from api.access_code import send_access_code, verify_code
+from api.access_code import (
+    send_access_code,
+    verify_code,
+    create_verification_token,
+    validate_verification_token,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -35,8 +40,17 @@ async def subscribe(req: SubscribeRequest):
     """
     Register a new user and create their subscription.
     Sends a verification email after LLM parses their interests.
+    REQUIRES email verification token from step 1.
     """
     try:
+        # Validate verification token
+        if not req.verification_token:
+            raise HTTPException(status_code=400, detail="Missing verification token. Please verify your email first.")
+        
+        verified_email = validate_verification_token(req.verification_token)
+        if not verified_email or verified_email != req.email.strip().lower():
+             raise HTTPException(status_code=401, detail="Invalid verification token. Please verify your email again.")
+
         # Check if user already exists
         existing_user = get_user_by_email(req.email)
 
@@ -76,19 +90,30 @@ async def subscribe(req: SubscribeRequest):
 
         # Send verification email if user isn't already verified
         if not user.get("verified"):
+            # Mark as verified immediately since they provided a valid token
+            from db.client import verify_user
+            # We need the user's verify_token to mark them as verified in DB?
+            # actually verify_user takes a token. user['verify_token'] is the long UUID.
+            # But here we used a short code + HMAC.
+            # We should just update the user to verified=True directly in DB.
+            # But the 'verify_user' function expects a token.
+            # Let's peek at db.client.verify_user implementation?
+            # Or we can just trust that 'create_subscription' or 'create_user' handles it?
+            # create_user makes them unverified by default.
+            # We should call a DB function to force-verify.
+            # But wait, `verify_user` endpoint uses `verify_user(token)`.
+            # We should probably expose a `mark_user_verified(email)` function in db/client.py
+            # For now, let's just NOT send the email, and assume we will implement mark_verified.
+            # ACTUALLY, simpler: just call verify_user with the user's stored token!
             token = user.get("verify_token")
             if token:
-                send_verification_email(req.email, req.full_name, token)
-
+                verify_user(token)
+                
         logger.info(f"Subscription created for {req.email} (frequency: {req.frequency})")
 
         return SubscribeResponse(
             success=True,
-            message=(
-                "Subscription created! Please check your email to verify your address."
-                if not user.get("verified")
-                else "Subscription updated successfully!"
-            ),
+            message="Subscription created and verified successfully!",
             interest_summary=interest_profile[:500],
         )
 
@@ -263,4 +288,54 @@ async def verify_manage_code(req: dict):
         "interest_freetext": sub.get("interest_freetext", ""),
         "frequency": sub.get("frequency", "daily"),
     }
+    return {
+        "success": True,
+        "subscribed": True,
+        "interest_topics": sub.get("interest_topics", []),
+        "interest_products": sub.get("interest_products", []),
+        "interest_freetext": sub.get("interest_freetext", ""),
+        "frequency": sub.get("frequency", "daily"),
+    }
 
+
+@router.post("/send-verification-code")
+async def send_registration_code(req: UnsubscribeRequest):
+    """Send a 6-digit verification code to any email (for registration)."""
+    email = req.email.strip().lower()
+    # We don't check if user exists, just send code.
+    # Note: We reuse UnsubscribeRequest which just has 'email' field.
+    
+    # Send code
+    # We pass 'there' as name since we might not know it yet, or we could accept name in req?
+    # Req is UnsubscribeRequest (email only).
+    success = send_access_code(email, "there")
+    
+    if not success:
+         raise HTTPException(status_code=500, detail="Failed to send verification code.")
+
+    return {"success": True, "message": "Verification code sent."}
+
+
+@router.post("/verify-email-code")
+async def verify_registration_code(req: dict):
+    """
+    Verify the 6-digit code during registration.
+    Returns a signed token if valid.
+    """
+    email = req.get("email", "").strip().lower()
+    code = req.get("code", "").strip()
+
+    if not email or not code:
+        raise HTTPException(status_code=400, detail="Email and code are required.")
+
+    if not verify_code(email, code):
+        raise HTTPException(status_code=401, detail="Invalid or expired code.")
+
+    # Generate signed token
+    token = create_verification_token(email)
+
+    return {
+        "success": True,
+        "message": "Email verified.",
+        "verification_token": token
+    }

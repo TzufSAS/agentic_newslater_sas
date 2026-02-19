@@ -159,7 +159,12 @@
                 <div class="form-section">
                     <h3 class="section-number">3</h3>
                     <label class="section-label" for="manage-freetext">Additional Interests</label>
-                    <textarea id="manage-freetext" rows="3" placeholder="Describe any specific interests..."></textarea>
+                    <p class="form-hint">Describe any specific interests — our AI will understand and personalize your
+                        feed</p>
+                    <div class="form-group">
+                        <textarea id="manage-freetext" rows="3"
+                            placeholder="e.g., I'm interested in how SAS integrates with Python, real-time scoring APIs, and migration guides from SAS 9 to Viya..."></textarea>
+                    </div>
                 </div>
 
                 <!-- Frequency -->
@@ -203,11 +208,14 @@
                             Saving...
                         </span>
                     </button>
-                    <button type="button" class="unsubscribe-btn" id="unsubscribe-btn" onclick="handleUnsubscribe()">
-                        Unsubscribe
-                    </button>
                 </div>
             </form>
+
+            <div class="manage-actions" style="margin-top: 16px;">
+                <button type="button" class="unsubscribe-btn" id="unsubscribe-btn" onclick="handleUnsubscribe(event)">
+                    Unsubscribe
+                </button>
+            </div>
 
             <a href="/" class="back-link">← Back to registration</a>
         </main>

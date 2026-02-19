@@ -59,7 +59,7 @@ def main():
         import uvicorn
         setup_logging()
         logging.getLogger("main").info("🚀 Starting SAS Content Agent web server...")
-        uvicorn.run("api.app:app", host="0.0.0.0", port=8000, reload=False)
+        uvicorn.run("api.app:app", host="0.0.0.0", port=8000, reload=True)
         return 0
 
     setup_logging()

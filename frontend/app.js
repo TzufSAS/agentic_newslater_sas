@@ -5,6 +5,8 @@
 
 // Store submitted email for preview digest
 let submittedEmail = "";
+let verificationToken = null;
+let verificationTimer = null;
 
 document.addEventListener("DOMContentLoaded", () => {
     const form = document.getElementById("subscribe-form");
@@ -21,6 +23,13 @@ document.addEventListener("DOMContentLoaded", () => {
     emailInput.addEventListener("blur", () => {
         validateEmail(emailInput.value);
     });
+
+    // Verification listeners
+    const verifyBtn = document.getElementById("btn-verify-email");
+    if (verifyBtn) verifyBtn.addEventListener("click", sendRegistrationCode);
+
+    const submitCodeBtn = document.getElementById("btn-submit-code");
+    if (submitCodeBtn) submitCodeBtn.addEventListener("click", verifyEmailCode);
 
     async function handleSubmit(e) {
         e.preventDefault();
@@ -61,6 +70,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
         if (!valid) return;
 
+        // Verify that email is verified
+        if (!verificationToken) {
+            showToast("Please verify your email address first.");
+            return;
+        }
+
         // Show loading state
         setLoading(true);
 
@@ -74,7 +89,9 @@ document.addEventListener("DOMContentLoaded", () => {
                     interest_topics: topics,
                     interest_products: products,
                     interest_freetext: freetext,
+                    interest_freetext: freetext,
                     frequency: frequency,
+                    verification_token: verificationToken,
                 }),
             });
 
@@ -213,9 +230,144 @@ function showPreviewResult(message, success) {
     const hint = document.querySelector(".preview-hint");
 
     // Replace button with result message
-    btn.style.display = "none";
+    if (btn) btn.style.display = "none";
+
     if (hint) {
         hint.textContent = message;
         hint.className = success ? "preview-result success" : "preview-result error";
     }
+}
+
+// --- Verification Logic ---
+
+async function sendRegistrationCode(e) {
+    if (e) e.preventDefault();
+
+    const emailInput = document.getElementById("email");
+    const email = emailInput.value.trim().toLowerCase();
+
+    if (!email || !email.endsWith("@miac.com")) {
+        alert("Please enter a valid @miac.com email address first.");
+        return;
+    }
+
+    const btn = document.getElementById("btn-verify-email");
+    const spinner = btn.querySelector(".btn-loading");
+
+    btn.disabled = true;
+    spinner.style.display = "inline-flex";
+
+    try {
+        const res = await fetch("/api/send-verification-code", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email }),
+        });
+
+        const data = await res.json();
+
+        if (!res.ok) {
+            alert(data.detail || "Failed to send code.");
+            btn.disabled = false;
+            spinner.style.display = "none";
+            return;
+        }
+
+        // Success: Show UI
+        document.getElementById("verification-ui").style.display = "block";
+        btn.style.display = "none"; // Hide verify button
+        emailInput.disabled = true; // Lock email
+
+        startRegTimer(60);
+
+    } catch (err) {
+        console.error(err);
+        alert("Network error.");
+        btn.disabled = false;
+        spinner.style.display = "none";
+    }
+}
+
+async function verifyEmailCode() {
+    const codeInput = document.getElementById("reg-code-input");
+    const code = codeInput.value.trim();
+    const email = document.getElementById("email").value.trim().toLowerCase();
+    const errorEl = document.getElementById("reg-code-error");
+
+    if (!code || code.length !== 6) {
+        errorEl.textContent = "Enter a 6-digit code";
+        return;
+    }
+    errorEl.textContent = "";
+
+    const btn = document.getElementById("btn-submit-code");
+    btn.disabled = true;
+    btn.textContent = "Verifying...";
+
+    try {
+        const res = await fetch("/api/verify-email-code", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email, code }),
+        });
+
+        const data = await res.json();
+
+        if (!res.ok) {
+            errorEl.textContent = data.detail || "Invalid code";
+            btn.disabled = false;
+            btn.textContent = "Verify Code";
+            return;
+        }
+
+        // Success
+        verificationToken = data.verification_token;
+
+        // Update UI
+        document.getElementById("verification-gate").style.display = "none"; // Hide verify UI container? 
+        // No, better to hide verify button and ui and show success message in place.
+        document.getElementById("verification-ui").style.display = "none";
+        document.getElementById("btn-verify-email").style.display = "none";
+
+        // Show success message
+        const successMsg = document.getElementById("verification-success-msg");
+        successMsg.style.display = "flex";
+
+        // Reveal rest of form
+        const prefs = document.getElementById("preferences-section");
+        prefs.style.display = "block";
+        prefs.scrollIntoView({ behavior: 'smooth' });
+
+    } catch (err) {
+        errorEl.textContent = "Network error";
+        btn.disabled = false;
+        btn.textContent = "Verify Code";
+    }
+}
+
+async function resendRegistrationCode(e) {
+    if (e) e.preventDefault();
+    await sendRegistrationCode();
+}
+
+function startRegTimer(seconds) {
+    let timeLeft = seconds;
+    const timerEl = document.getElementById("reg-timer");
+    const resendLink = document.getElementById("reg-resend-link");
+
+    resendLink.style.display = "none";
+    timerEl.style.display = "inline";
+
+    if (verificationTimer) clearInterval(verificationTimer);
+
+    verificationTimer = setInterval(() => {
+        timeLeft--;
+        timerEl.textContent = `Code expires in ${timeLeft}s`;
+
+        if (timeLeft <= 0) {
+            clearInterval(verificationTimer);
+            timerEl.style.display = "none";
+            resendLink.style.display = "inline";
+        }
+    }, 1000);
 }

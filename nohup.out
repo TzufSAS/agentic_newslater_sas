@@ -1,0 +1,54 @@
+2026-02-19 12:23:14 [INFO] main: 🚀 Starting SAS Content Agent web server...
+INFO:     Will watch for changes in these directories: ['/Users/tzufraif/Projects/scraping_sas_agents']
+INFO:     Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)
+INFO:     Started reloader process [96354] using WatchFiles
+2026-02-19 12:23:14 [INFO] watchfiles.main: 6 changes detected
+INFO:     Started server process [96406]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+2026-02-19 12:23:15 [INFO] watchfiles.main: 3 changes detected
+INFO:     127.0.0.1:54569 - "GET / HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54569 - "GET /static/styles.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:54571 - "GET /static/app.js?v=verification HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:54580 - "POST /api/send-verification-code HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54585 - "POST /api/verify-email-code HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54589 - "POST /api/subscribe HTTP/1.1" 409 Conflict
+INFO:     127.0.0.1:54594 - "POST /api/subscribe HTTP/1.1" 409 Conflict
+INFO:     127.0.0.1:54604 - "GET / HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54605 - "GET /static/logos/mia_analytics.png HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:54604 - "GET /static/logos/SAS.png HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:54607 - "GET /static/app.js?v=verification HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:54609 - "POST /api/send-verification-code HTTP/1.1" 200 OK
+2026-02-19 12:26:33 [INFO] watchfiles.main: 1 change detected
+WARNING:  WatchFiles detected changes in 'api/access_code.py'. Reloading...
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [96406]
+INFO:     Started server process [96552]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+2026-02-19 12:26:34 [INFO] watchfiles.main: 3 changes detected
+2026-02-19 12:26:56 [INFO] watchfiles.main: 1 change detected
+WARNING:  WatchFiles detected changes in 'api/access_code.py'. Reloading...
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [96552]
+INFO:     Started server process [96558]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+2026-02-19 12:26:56 [INFO] watchfiles.main: 3 changes detected
+2026-02-19 12:27:48 [INFO] watchfiles.main: 1 change detected
+INFO:     127.0.0.1:54647 - "GET / HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54647 - "GET /static/styles.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:54649 - "GET /static/app.js HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54651 - "POST /api/send-verification-code HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54655 - "POST /api/verify-email-code HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54664 - "POST /api/subscribe HTTP/1.1" 409 Conflict
+INFO:     127.0.0.1:54664 - "GET /manage.html HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54664 - "GET /static/manage.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:54669 - "POST /api/send-access-code HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54674 - "POST /api/verify-access-code HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54680 - "GET / HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54680 - "GET /static/app.js HTTP/1.1" 304 Not Modified

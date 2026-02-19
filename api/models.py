@@ -14,6 +14,7 @@ class SubscribeRequest(BaseModel):
     interest_products: List[str] = []
     interest_freetext: str = ""
     frequency: str = "daily"
+    verification_token: Optional[str] = None
 
     @field_validator("email")
     @classmethod
