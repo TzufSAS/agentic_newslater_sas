@@ -4,7 +4,9 @@
    ============================================================ */
 
 /* --- Reset & Base --- */
-*, *::before, *::after {
+*,
+*::before,
+*::after {
     box-sizing: border-box;
     margin: 0;
     padding: 0;
@@ -27,9 +29,9 @@
     --card-bg: #ffffff;
     --border: #e2e8f0;
     --border-focus: #0066cc;
-    --shadow-sm: 0 1px 3px rgba(0,0,0,0.06);
-    --shadow-md: 0 4px 16px rgba(0,0,0,0.08);
-    --shadow-lg: 0 12px 40px rgba(0,0,0,0.1);
+    --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.06);
+    --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.08);
+    --shadow-lg: 0 12px 40px rgba(0, 0, 0, 0.1);
     --radius: 12px;
     --radius-sm: 8px;
     --transition: 0.2s ease;
@@ -56,30 +58,46 @@ body {
 }
 
 .blob-1 {
-    width: 400px; height: 400px;
+    width: 400px;
+    height: 400px;
     background: linear-gradient(135deg, #0066cc22, #00b4d822);
-    top: -100px; right: -100px;
+    top: -100px;
+    right: -100px;
     animation-delay: 0s;
 }
 
 .blob-2 {
-    width: 300px; height: 300px;
+    width: 300px;
+    height: 300px;
     background: linear-gradient(135deg, #0066cc18, #7c3aed18);
-    bottom: 100px; left: -80px;
+    bottom: 100px;
+    left: -80px;
     animation-delay: -7s;
 }
 
 .blob-3 {
-    width: 250px; height: 250px;
+    width: 250px;
+    height: 250px;
     background: linear-gradient(135deg, #00b4d815, #22c55e15);
-    top: 50%; right: 10%;
+    top: 50%;
+    right: 10%;
     animation-delay: -14s;
 }
 
 @keyframes float {
-    0%, 100% { transform: translate(0, 0) scale(1); }
-    33% { transform: translate(30px, -30px) scale(1.05); }
-    66% { transform: translate(-20px, 20px) scale(0.95); }
+
+    0%,
+    100% {
+        transform: translate(0, 0) scale(1);
+    }
+
+    33% {
+        transform: translate(30px, -30px) scale(1.05);
+    }
+
+    66% {
+        transform: translate(-20px, 20px) scale(0.95);
+    }
 }
 
 /* --- Container --- */
@@ -109,8 +127,15 @@ body {
 }
 
 @keyframes pulse-glow {
-    0%, 100% { transform: scale(1); }
-    50% { transform: scale(1.08); }
+
+    0%,
+    100% {
+        transform: scale(1);
+    }
+
+    50% {
+        transform: scale(1.08);
+    }
 }
 
 .logo h1 {
@@ -140,8 +165,15 @@ body {
 }
 
 @keyframes slideUp {
-    from { opacity: 0; transform: translateY(20px); }
-    to { opacity: 1; transform: translateY(0); }
+    from {
+        opacity: 0;
+        transform: translateY(20px);
+    }
+
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
 }
 
 .card-header {
@@ -209,7 +241,9 @@ body {
 }
 
 @media (max-width: 600px) {
-    .form-row { grid-template-columns: 1fr; }
+    .form-row {
+        grid-template-columns: 1fr;
+    }
 }
 
 .form-group {
@@ -296,7 +330,7 @@ body {
     color: var(--primary);
 }
 
-.chip input:checked + span {
+.chip input:checked+span {
     background: var(--primary);
     color: white;
     border-color: var(--primary);
@@ -311,7 +345,9 @@ body {
 }
 
 @media (max-width: 500px) {
-    .frequency-selector { grid-template-columns: 1fr; }
+    .frequency-selector {
+        grid-template-columns: 1fr;
+    }
 }
 
 .freq-option {
@@ -340,7 +376,7 @@ body {
     background: var(--primary-light);
 }
 
-.freq-option input:checked + .freq-card {
+.freq-option input:checked+.freq-card {
     border-color: var(--primary);
     background: var(--primary-light);
     box-shadow: 0 0 0 3px var(--primary-glow);
@@ -412,7 +448,9 @@ body {
 }
 
 @keyframes spin {
-    to { transform: rotate(360deg); }
+    to {
+        transform: rotate(360deg);
+    }
 }
 
 /* --- Success Card --- */
@@ -431,9 +469,17 @@ body {
 }
 
 @keyframes pop {
-    0% { transform: scale(0); }
-    60% { transform: scale(1.2); }
-    100% { transform: scale(1); }
+    0% {
+        transform: scale(0);
+    }
+
+    60% {
+        transform: scale(1.2);
+    }
+
+    100% {
+        transform: scale(1);
+    }
 }
 
 .success-content h2 {
@@ -470,6 +516,19 @@ body {
     color: var(--text-secondary);
     line-height: 1.6;
     text-align: left;
+}
+
+.interest-summary ul {
+    list-style: none;
+    padding: 0;
+    margin: 8px 0;
+}
+
+.interest-summary li {
+    font-size: 13px;
+    color: var(--text-secondary);
+    line-height: 1.6;
+    padding: 2px 0;
 }
 
 .back-link {
@@ -517,10 +576,20 @@ body {
 }
 
 @keyframes slideIn {
-    from { opacity: 0; transform: translateX(30px); }
-    to { opacity: 1; transform: translateX(0); }
+    from {
+        opacity: 0;
+        transform: translateX(30px);
+    }
+
+    to {
+        opacity: 1;
+        transform: translateX(0);
+    }
 }
 
 @keyframes fadeOut {
-    to { opacity: 0; transform: translateX(30px); }
+    to {
+        opacity: 0;
+        transform: translateX(30px);
+    }
 }

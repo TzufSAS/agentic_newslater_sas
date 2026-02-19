@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -9,6 +10,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/static/styles.css">
 </head>
+
 <body>
     <!-- Floating blobs background -->
     <div class="bg-blob blob-1"></div>
@@ -57,17 +59,28 @@
                     <h3><span class="step-num">2</span> Topics of Interest</h3>
                     <p class="form-hint">Select the SAS content categories you care about</p>
                     <div class="checkbox-grid" id="topics-grid">
-                        <label class="chip"><input type="checkbox" name="topics" value="Artificial Intelligence"><span>🤖 Artificial Intelligence</span></label>
-                        <label class="chip"><input type="checkbox" name="topics" value="Machine Learning"><span>🧠 Machine Learning</span></label>
-                        <label class="chip"><input type="checkbox" name="topics" value="AI Agents"><span>🕹️ AI Agents</span></label>
-                        <label class="chip"><input type="checkbox" name="topics" value="Cloud"><span>☁️ Cloud</span></label>
-                        <label class="chip"><input type="checkbox" name="topics" value="Advanced Analytics"><span>📊 Advanced Analytics</span></label>
-                        <label class="chip"><input type="checkbox" name="topics" value="Data Management"><span>🗄️ Data Management</span></label>
-                        <label class="chip"><input type="checkbox" name="topics" value="Data Visualization"><span>📈 Data Visualization</span></label>
-                        <label class="chip"><input type="checkbox" name="topics" value="Innovation"><span>💡 Innovation</span></label>
-                        <label class="chip"><input type="checkbox" name="topics" value="Programming Tips"><span>💻 Programming Tips</span></label>
-                        <label class="chip"><input type="checkbox" name="topics" value="Risk Management"><span>🛡️ Risk Management</span></label>
-                        <label class="chip"><input type="checkbox" name="topics" value="Fraud & Security"><span>🔐 Fraud & Security</span></label>
+                        <label class="chip"><input type="checkbox" name="topics"
+                                value="Artificial Intelligence"><span>🤖 Artificial Intelligence</span></label>
+                        <label class="chip"><input type="checkbox" name="topics" value="Machine Learning"><span>🧠
+                                Machine Learning</span></label>
+                        <label class="chip"><input type="checkbox" name="topics" value="AI Agents"><span>🕹️ AI
+                                Agents</span></label>
+                        <label class="chip"><input type="checkbox" name="topics" value="Cloud"><span>☁️
+                                Cloud</span></label>
+                        <label class="chip"><input type="checkbox" name="topics" value="Advanced Analytics"><span>📊
+                                Advanced Analytics</span></label>
+                        <label class="chip"><input type="checkbox" name="topics" value="Data Management"><span>🗄️ Data
+                                Management</span></label>
+                        <label class="chip"><input type="checkbox" name="topics" value="Data Visualization"><span>📈
+                                Data Visualization</span></label>
+                        <label class="chip"><input type="checkbox" name="topics" value="Innovation"><span>💡
+                                Innovation</span></label>
+                        <label class="chip"><input type="checkbox" name="topics" value="Programming Tips"><span>💻
+                                Programming Tips</span></label>
+                        <label class="chip"><input type="checkbox" name="topics" value="Risk Management"><span>🛡️ Risk
+                                Management</span></label>
+                        <label class="chip"><input type="checkbox" name="topics" value="Fraud & Security"><span>🔐 Fraud
+                                & Security</span></label>
                         <label class="chip"><input type="checkbox" name="topics" value="IoT"><span>📡 IoT</span></label>
                     </div>
                 </div>
@@ -77,19 +90,26 @@
                     <h3><span class="step-num">3</span> SAS Products</h3>
                     <p class="form-hint">Which SAS products are you working with?</p>
                     <div class="checkbox-grid" id="products-grid">
-                        <label class="chip"><input type="checkbox" name="products" value="SAS Viya 4"><span>SAS Viya 4</span></label>
-                        <label class="chip"><input type="checkbox" name="products" value="SAS Intelligent Decisioning"><span>SAS Intelligent Decisioning</span></label>
-                        <label class="chip"><input type="checkbox" name="products" value="SAS Visual Analytics"><span>SAS Visual Analytics</span></label>
-                        <label class="chip"><input type="checkbox" name="products" value="SAS Model Manager"><span>SAS Model Manager</span></label>
-                        <label class="chip"><input type="checkbox" name="products" value="SAS Event Stream Processing"><span>SAS Event Stream Processing</span></label>
-                        <label class="chip"><input type="checkbox" name="products" value="SAS 9.4"><span>SAS 9.4</span></label>
+                        <label class="chip"><input type="checkbox" name="products" value="SAS Viya 4"><span>SAS Viya
+                                4</span></label>
+                        <label class="chip"><input type="checkbox" name="products"
+                                value="SAS Intelligent Decisioning"><span>SAS Intelligent Decisioning</span></label>
+                        <label class="chip"><input type="checkbox" name="products"
+                                value="SAS Visual Analytics"><span>SAS Visual Analytics</span></label>
+                        <label class="chip"><input type="checkbox" name="products" value="SAS Model Manager"><span>SAS
+                                Model Manager</span></label>
+                        <label class="chip"><input type="checkbox" name="products"
+                                value="SAS Event Stream Processing"><span>SAS Event Stream Processing</span></label>
+                        <label class="chip"><input type="checkbox" name="products" value="SAS 9.4"><span>SAS
+                                9.4</span></label>
                     </div>
                 </div>
 
                 <!-- Step 4: Free text -->
                 <div class="form-section">
                     <h3><span class="step-num">4</span> Anything Else?</h3>
-                    <p class="form-hint">Describe any specific interests — our AI will understand and personalize your feed</p>
+                    <p class="form-hint">Describe any specific interests — our AI will understand and personalize your
+                        feed</p>
                     <div class="form-group">
                         <textarea id="interest_freetext" name="interest_freetext" rows="3"
                             placeholder="e.g. I'm interested in integrations between SAS Viya and Azure, real-world case studies of AI agents, and new REST API capabilities..."></textarea>
@@ -143,11 +163,8 @@
             <div class="success-content">
                 <div class="success-icon">✅</div>
                 <h2>You're Almost There!</h2>
-                <p id="success-message">We've sent a verification email to your inbox. Click the link to activate your personalized digest.</p>
-                <div class="interest-summary" id="interest-summary" style="display:none;">
-                    <h4>🤖 Your AI-Generated Interest Profile:</h4>
-                    <p id="interest-profile-text"></p>
-                </div>
+                <p id="success-message">We've sent a verification email to your inbox. Click the link to activate your
+                    personalized digest.</p>
                 <a href="/" class="back-link">← Subscribe another colleague</a>
             </div>
         </main>
@@ -160,4 +177,5 @@
 
     <script src="/static/app.js"></script>
 </body>
+
 </html>

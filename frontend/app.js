@@ -148,13 +148,6 @@ document.addEventListener("DOMContentLoaded", () => {
         if (data.message) {
             document.getElementById("success-message").textContent = data.message;
         }
-
-        if (data.interest_summary) {
-            const summarySection = document.getElementById("interest-summary");
-            const summaryText = document.getElementById("interest-profile-text");
-            summaryText.textContent = data.interest_summary;
-            summarySection.style.display = "block";
-        }
     }
 
     function showToast(message) {

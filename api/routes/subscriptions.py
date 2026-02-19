@@ -87,7 +87,7 @@ async def subscribe(req: SubscribeRequest):
                 if not user.get("verified")
                 else "Subscription updated successfully!"
             ),
-            interest_summary=interest_profile[:300],
+            interest_summary=interest_profile[:500],
         )
 
     except HTTPException:

@@ -44,17 +44,15 @@ def _generate_template(
         "",
     ]
     if topics:
-        lines.append(f"**Topics of interest:** {', '.join(topics)}")
+        lines.append(f"• Topics: {', '.join(topics)}")
     if products:
-        lines.append(f"**SAS products of interest:** {', '.join(products)}")
+        lines.append(f"• Products: {', '.join(products)}")
     if freetext:
-        lines.append(f"**Additional interests:** {freetext}")
+        lines.append(f"• Additional interests: {freetext}")
 
     lines.extend([
         "",
-        "Content that is NOT relevant:",
-        "- Generic marketing fluff with no technical substance",
-        "- HR announcements, job postings, or purely organizational news",
+        "Not relevant: generic marketing, HR announcements, job postings.",
     ])
 
     return "\n".join(lines)
