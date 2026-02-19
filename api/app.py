@@ -69,3 +69,9 @@ async def serve_landing_page():
 async def serve_verify_page():
     """Serve the email verification page."""
     return FileResponse("frontend/verify.html")
+
+
+@app.get("/manage.html")
+async def serve_manage_page():
+    """Serve the subscription management page."""
+    return FileResponse("frontend/manage.html")

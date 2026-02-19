@@ -206,3 +206,70 @@ def run_full_cycle():
         run_analysis_and_send()
     except Exception as e:
         logger.error(f"Full cycle failed: {e}", exc_info=True)
+
+
+def run_preview_for_user(email: str) -> dict:
+    """
+    Run an on-demand preview digest for a single user.
+
+    Scrapes fresh content (or reuses recent articles), analyzes against
+    the user's interest profile, and sends a personalized digest immediately.
+    Bypasses the frequency/due check since this is an explicit user request.
+
+    Returns dict with status info: { success, articles_sent, message }
+    """
+    from db.client import get_subscription_by_email, get_user_by_email
+
+    logger.info(f"🔄 Preview digest requested for {email}")
+
+    # Look up user + subscription
+    user = get_user_by_email(email)
+    if not user:
+        return {"success": False, "articles_sent": 0, "message": "User not found"}
+
+    sub = get_subscription_by_email(email)
+    if not sub or not sub.get("is_active"):
+        return {"success": False, "articles_sent": 0, "message": "No active subscription"}
+
+    interest_profile = sub.get("interest_profile", "")
+    if not interest_profile:
+        return {"success": False, "articles_sent": 0, "message": "No interest profile configured"}
+
+    # Step 1: Scrape (always fresh for preview)
+    logger.info(f"  📝 Scraping content for preview...")
+    blog_articles = scrape_blogs()
+    community_articles = scrape_communities()
+    all_articles = blog_articles + community_articles
+
+    if not all_articles:
+        logger.info(f"  No articles found. Sending 'no content' preview.")
+        send_digest_to_user(
+            articles=[],
+            recipient_email=email,
+            recipient_name=user.get("full_name", ""),
+        )
+        return {"success": True, "articles_sent": 0, "message": "No recent articles found — sent an empty digest as preview."}
+
+    logger.info(f"  📊 {len(all_articles)} articles scraped, analyzing...")
+
+    # Step 2: Analyze with user's profile
+    analyzed = analyze_relevance_for_profile(all_articles, interest_profile)
+    relevant = [a for a in analyzed if a.is_relevant]
+    relevant.sort(key=lambda a: a.relevance_score, reverse=True)
+
+    logger.info(f"  🎯 {len(relevant)} relevant articles out of {len(all_articles)}")
+
+    # Step 3: Send
+    success = send_digest_to_user(
+        articles=relevant,
+        recipient_email=email,
+        recipient_name=user.get("full_name", ""),
+    )
+
+    if success:
+        logger.info(f"  ✅ Preview digest sent to {email} ({len(relevant)} articles)")
+        return {"success": True, "articles_sent": len(relevant), "message": f"Preview sent! {len(relevant)} relevant articles delivered to your inbox."}
+    else:
+        logger.error(f"  ❌ Preview digest failed for {email}")
+        return {"success": False, "articles_sent": 0, "message": "Failed to send the preview email. Please try again."}
+

@@ -9,6 +9,7 @@ from api.models import (
     SubscribeRequest,
     SubscribeResponse,
     UnsubscribeRequest,
+    UpdateSubscriptionRequest,
     SubscriptionStatusResponse,
     VerifyResponse,
 )
@@ -136,3 +137,83 @@ async def get_status(email: str):
         interest_products=sub.get("interest_products"),
         interest_summary=sub.get("interest_profile", "")[:300],
     )
+
+
+@router.post("/preview-digest")
+async def preview_digest(req: UnsubscribeRequest):
+    """
+    Send a preview digest to a user immediately.
+    Runs scrape → analyze → send in a background thread.
+    """
+    import threading
+    from scheduler.runner import run_preview_for_user
+
+    email = req.email.strip().lower()
+
+    # Quick validations before spawning background work
+    user = get_user_by_email(email)
+    if not user:
+        raise HTTPException(status_code=404, detail="Email not found. Please register first.")
+
+    sub = get_subscription_by_email(email)
+    if not sub or not sub.get("is_active"):
+        raise HTTPException(status_code=404, detail="No active subscription found.")
+
+    # Run the heavy work in a background thread
+    thread = threading.Thread(
+        target=run_preview_for_user,
+        args=(email,),
+        daemon=True,
+    )
+    thread.start()
+
+    logger.info(f"Preview digest triggered for {email} (background thread)")
+
+    return {
+        "success": True,
+        "message": "Your preview digest is being prepared! It will arrive in your inbox within a couple of minutes.",
+    }
+
+
+@router.put("/subscription")
+async def update_subscription(req: UpdateSubscriptionRequest):
+    """
+    Update an existing subscription's topics, products, and frequency.
+    Regenerates the interest profile.
+    """
+    try:
+        email = req.email.strip().lower()
+        user = get_user_by_email(email)
+        if not user:
+            raise HTTPException(status_code=404, detail="Email not found.")
+
+        existing_sub = get_subscription_by_email(email)
+        if not existing_sub or not existing_sub.get("is_active"):
+            raise HTTPException(status_code=404, detail="No active subscription found.")
+
+        # Regenerate interest profile
+        interest_profile = generate_interest_profile(
+            topics=req.interest_topics,
+            products=req.interest_products,
+            freetext=req.interest_freetext,
+        )
+
+        # Create new subscription (deactivates old one)
+        create_subscription(
+            user_id=user["id"],
+            interest_topics=req.interest_topics,
+            interest_products=req.interest_products,
+            interest_freetext=req.interest_freetext,
+            interest_profile=interest_profile,
+            frequency=req.frequency,
+        )
+
+        logger.info(f"Subscription updated for {email}")
+        return {"success": True, "message": "Subscription updated successfully!"}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Update error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Update failed: {str(e)}")
+

@@ -3,6 +3,9 @@
  * Handles form validation, API submission, and UI state transitions.
  */
 
+// Store submitted email for preview digest
+let submittedEmail = "";
+
 document.addEventListener("DOMContentLoaded", () => {
     const form = document.getElementById("subscribe-form");
     const submitBtn = document.getElementById("submit-btn");
@@ -148,6 +151,9 @@ document.addEventListener("DOMContentLoaded", () => {
         if (data.message) {
             document.getElementById("success-message").textContent = data.message;
         }
+
+        // Store the email for preview requests
+        submittedEmail = emailInput.value.trim().toLowerCase();
     }
 
     function showToast(message) {
@@ -163,3 +169,53 @@ document.addEventListener("DOMContentLoaded", () => {
         setTimeout(() => toast.remove(), 5000);
     }
 });
+
+
+/**
+ * Request a preview digest for the just-registered email.
+ * Called from the success card's preview button.
+ */
+async function requestPreview() {
+    if (!submittedEmail) return;
+
+    const btn = document.getElementById("preview-btn");
+    const btnText = btn.querySelector(".preview-btn-text");
+    const btnLoading = btn.querySelector(".preview-btn-loading");
+
+    // Show loading
+    btn.disabled = true;
+    btnText.style.display = "none";
+    btnLoading.style.display = "inline-flex";
+
+    try {
+        const response = await fetch("/api/preview-digest", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email: submittedEmail }),
+        });
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            showPreviewResult(data.detail || "Something went wrong", false);
+            return;
+        }
+
+        showPreviewResult(data.message || "Preview is on its way!", true);
+    } catch (err) {
+        console.error("Preview error:", err);
+        showPreviewResult("Network error. Please try again.", false);
+    }
+}
+
+function showPreviewResult(message, success) {
+    const btn = document.getElementById("preview-btn");
+    const hint = document.querySelector(".preview-hint");
+
+    // Replace button with result message
+    btn.style.display = "none";
+    if (hint) {
+        hint.textContent = message;
+        hint.className = success ? "preview-result success" : "preview-result error";
+    }
+}

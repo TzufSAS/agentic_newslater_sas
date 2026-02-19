@@ -64,6 +64,23 @@ class SubscriptionStatusResponse(BaseModel):
     interest_summary: Optional[str] = None
 
 
+class UpdateSubscriptionRequest(BaseModel):
+    """Request to update an existing subscription."""
+    email: str
+    interest_topics: List[str] = []
+    interest_products: List[str] = []
+    interest_freetext: str = ""
+    frequency: str = "daily"
+
+    @field_validator("frequency")
+    @classmethod
+    def validate_frequency(cls, v: str) -> str:
+        allowed = {"daily", "weekly", "monthly"}
+        if v not in allowed:
+            raise ValueError(f"Frequency must be one of: {', '.join(allowed)}")
+        return v
+
+
 class VerifyResponse(BaseModel):
     """Response after email verification."""
     success: bool

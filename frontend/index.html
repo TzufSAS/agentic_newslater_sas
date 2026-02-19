@@ -165,6 +165,14 @@
                 <h2>You're Almost There!</h2>
                 <p id="success-message">We've sent a verification email to your inbox. Click the link to activate your
                     personalized digest.</p>
+                <button type="button" class="preview-btn" id="preview-btn" onclick="requestPreview()">
+                    <span class="preview-btn-text">📬 Send me a preview digest now</span>
+                    <span class="preview-btn-loading" style="display:none;">
+                        <span class="spinner"></span>
+                        Preparing your preview...
+                    </span>
+                </button>
+                <p class="preview-hint">Get a sample of what your personalized digest will look like</p>
                 <a href="/" class="back-link">← Subscribe another colleague</a>
             </div>
         </main>
@@ -172,6 +180,7 @@
         <!-- Footer -->
         <footer class="footer">
             <p>Powered by <strong>GPT-4o-mini</strong> relevance analysis · Built with ❤️ by the MIAC team</p>
+            <p><a href="/manage.html" class="manage-link">Already subscribed? Manage your subscription</a></p>
         </footer>
     </div>
 
