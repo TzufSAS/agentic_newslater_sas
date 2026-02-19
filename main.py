@@ -47,7 +47,20 @@ def main():
         action="store_true",
         help="Scrape only, skip LLM analysis and email",
     )
+    parser.add_argument(
+        "--serve",
+        action="store_true",
+        help="Start the web server (FastAPI + scheduler)",
+    )
     args = parser.parse_args()
+
+    # Web server mode
+    if args.serve:
+        import uvicorn
+        setup_logging()
+        logging.getLogger("main").info("🚀 Starting SAS Content Agent web server...")
+        uvicorn.run("api.app:app", host="0.0.0.0", port=8000, reload=False)
+        return 0
 
     setup_logging()
     logger = logging.getLogger("main")

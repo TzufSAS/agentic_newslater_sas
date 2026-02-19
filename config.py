@@ -79,13 +79,24 @@ Content that is NOT relevant:
 # Email Configuration
 # ============================================================
 SMTP_SERVER = os.getenv("SMTP_SERVER", "smtp.office365.com")
-SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
+SMTP_PORT = int(os.getenv("SMTP_PORT", "") or "587")
 EMAIL_USERNAME = os.getenv("EMAIL_USERNAME", "")
 EMAIL_PASSWORD = os.getenv("EMAIL_PASSWORD", "")
 EMAIL_RECIPIENTS = [
     r.strip() for r in os.getenv("EMAIL_RECIPIENTS", "").split(",") if r.strip()
 ]
 EMAIL_SUBJECT_PREFIX = "🔍 SAS Daily Digest"
+
+# ============================================================
+# Supabase Configuration
+# ============================================================
+SUPABASE_URL = os.getenv("SUPABASE_URL", "")
+SUPABASE_KEY = os.getenv("SUPABASE_KEY", "")
+
+# ============================================================
+# App Configuration
+# ============================================================
+APP_BASE_URL = os.getenv("APP_BASE_URL", "http://localhost:8000")
 
 # ============================================================
 # General Settings

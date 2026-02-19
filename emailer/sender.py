@@ -245,6 +245,49 @@ def send_digest(articles: List[Article], llm_used: bool = True) -> bool:
         logger.error(f"❌ Failed to send email: {e}")
         return False
 
+def send_digest_to_user(
+    articles: List[Article],
+    recipient_email: str,
+    recipient_name: str = "",
+    llm_used: bool = True,
+) -> bool:
+    """
+    Send a personalized digest to a single user (multi-user mode).
+    """
+    if not EMAIL_USERNAME or not EMAIL_PASSWORD:
+        logger.error("Email credentials not configured.")
+        return False
+
+    yesterday = (datetime.now() - timedelta(days=1)).strftime("%B %d, %Y")
+
+    msg = MIMEMultipart("alternative")
+    msg["From"] = EMAIL_USERNAME
+    msg["To"] = recipient_email
+
+    if articles:
+        msg["Subject"] = f"{EMAIL_SUBJECT_PREFIX} — {len(articles)} articles ({yesterday})"
+        html_content = _compose_html(articles, llm_used=llm_used)
+    else:
+        msg["Subject"] = f"{EMAIL_SUBJECT_PREFIX} — No relevant content ({yesterday})"
+        html_content = _compose_no_content_html()
+
+    msg.attach(MIMEText(html_content, "html"))
+
+    try:
+        with smtplib.SMTP(SMTP_SERVER, SMTP_PORT) as server:
+            server.ehlo()
+            server.starttls()
+            server.ehlo()
+            server.login(EMAIL_USERNAME, EMAIL_PASSWORD)
+            server.sendmail(EMAIL_USERNAME, [recipient_email], msg.as_string())
+
+        logger.info(f"✅ Digest sent to {recipient_name} <{recipient_email}>")
+        return True
+
+    except Exception as e:
+        logger.error(f"❌ Failed to send digest to {recipient_email}: {e}")
+        return False
+
 
 if __name__ == "__main__":
     # Test email composition (saves HTML to file for preview)

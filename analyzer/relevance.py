@@ -177,6 +177,101 @@ Return ONLY the JSON array, no other text.
     return articles
 
 
+def analyze_relevance_for_profile(articles: List[Article], interest_profile: str) -> List[Article]:
+    """
+    Analyze articles using a custom interest profile (for multi-user mode).
+    Same logic as analyze_relevance but uses the provided profile instead of config.
+    """
+    if not articles:
+        return articles
+
+    if not _has_valid_api_key():
+        for article in articles:
+            article.is_relevant = True
+            article.relevance_score = 5
+            article.relevance_reason = "LLM analysis skipped (no API key)"
+            article.llm_summary = article.excerpt[:200] if article.excerpt else ""
+        return articles
+
+    from openai import OpenAI
+
+    client = OpenAI(api_key=OPENAI_API_KEY)
+
+    batch_size = 20
+    for batch_start in range(0, len(articles), batch_size):
+        batch = articles[batch_start : batch_start + batch_size]
+        articles_json = _build_articles_payload(batch)
+
+        prompt = f"""{interest_profile}
+
+Below is a list of articles scraped from SAS websites. For each article, determine if it is relevant to the user based on the interest profile above.
+
+Return a JSON array with one object per article. Each object must have:
+- "id": the article ID from the input
+- "relevant": true or false
+- "score": relevance score 1-10 (10 = extremely relevant)
+- "reason": 1 sentence explaining why it is or isn't relevant
+- "summary": a concise 1-2 sentence summary of what the article is about (based on the title and excerpt)
+
+Articles to analyze:
+{articles_json}
+
+Return ONLY the JSON array, no other text.
+"""
+
+        try:
+            logger.info(
+                f"  Sending batch of {len(batch)} articles to {OPENAI_MODEL}..."
+            )
+            response = client.chat.completions.create(
+                model=OPENAI_MODEL,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": "You are a content relevance classifier. Always respond with valid JSON only.",
+                    },
+                    {"role": "user", "content": prompt},
+                ],
+                temperature=0.1,
+                response_format={"type": "json_object"},
+            )
+
+            result_text = response.choices[0].message.content
+            result = json.loads(result_text)
+
+            if isinstance(result, dict):
+                for key in result:
+                    if isinstance(result[key], list):
+                        result = result[key]
+                        break
+
+            if not isinstance(result, list):
+                for article in batch:
+                    article.is_relevant = True
+                    article.relevance_score = 5
+                    article.relevance_reason = "LLM analysis format error"
+                    article.llm_summary = article.excerpt[:200]
+                continue
+
+            result_map = {item["id"]: item for item in result if "id" in item}
+            for i, article in enumerate(batch):
+                analysis = result_map.get(i, {})
+                article.is_relevant = analysis.get("relevant", False)
+                article.relevance_score = analysis.get("score", 0)
+                article.relevance_reason = analysis.get("reason", "")
+                article.llm_summary = analysis.get("summary", article.excerpt[:200])
+
+        except Exception as e:
+            logger.error(f"  LLM analysis failed: {e}")
+            for article in batch:
+                article.is_relevant = True
+                article.relevance_score = 5
+                article.relevance_reason = f"LLM error: {str(e)[:50]}"
+                article.llm_summary = article.excerpt[:200]
+
+    return articles
+
+
 if __name__ == "__main__":
     # Test with sample articles
     logging.basicConfig(level=logging.INFO)
