@@ -1,0 +1,94 @@
+"""
+Manage-page access codes — short-lived 6-digit codes sent via email.
+Codes expire after 60 seconds.
+"""
+
+import logging
+import random
+import smtplib
+import time
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from typing import Optional
+
+from config import SMTP_SERVER, SMTP_PORT, EMAIL_USERNAME, EMAIL_PASSWORD
+
+logger = logging.getLogger(__name__)
+
+# In-memory store: { email: (code, expiry_timestamp) }
+_codes: dict[str, tuple[str, float]] = {}
+
+
+def generate_code(email: str) -> str:
+    """Generate a 6-digit code for the given email, valid for 60 seconds."""
+    code = f"{random.randint(100000, 999999)}"
+    _codes[email] = (code, time.time() + 60)
+    return code
+
+
+def verify_code(email: str, code: str) -> bool:
+    """Verify a code for the given email. Returns True if valid and not expired."""
+    entry = _codes.get(email)
+    if not entry:
+        return False
+    stored_code, expiry = entry
+    if time.time() > expiry:
+        del _codes[email]
+        return False
+    if stored_code != code.strip():
+        return False
+    # Code is valid — consume it
+    del _codes[email]
+    return True
+
+
+def send_access_code(email: str, full_name: str) -> bool:
+    """Generate and send a 6-digit access code via email."""
+    code = generate_code(email)
+
+    html = f"""\
+<!DOCTYPE html>
+<html>
+<head>
+    <style>
+        body {{ font-family: 'Segoe UI', sans-serif; background: #f5f7fa; padding: 40px; }}
+        .card {{ max-width: 520px; margin: 0 auto; background: white; border-radius: 12px;
+                 box-shadow: 0 2px 12px rgba(0,0,0,0.08); padding: 40px; }}
+        h1 {{ color: #1a1a2e; font-size: 22px; }}
+        p {{ color: #444; line-height: 1.6; }}
+        .code {{ font-size: 36px; font-weight: 700; letter-spacing: 8px; color: #0066cc;
+                  text-align: center; padding: 20px; background: #f0f7ff; border-radius: 8px;
+                  margin: 20px 0; }}
+        .footer {{ color: #888; font-size: 13px; margin-top: 30px; border-top: 1px solid #eee; padding-top: 15px; }}
+    </style>
+</head>
+<body>
+    <div class="card">
+        <h1>🔐 Your Access Code</h1>
+        <p>Hi {full_name or 'there'},</p>
+        <p>Use this code to access your subscription settings:</p>
+        <div class="code">{code}</div>
+        <p>This code expires in <strong>60 seconds</strong>.</p>
+        <p class="footer">If you didn't request this, you can safely ignore this email.</p>
+    </div>
+</body>
+</html>"""
+
+    try:
+        msg = MIMEMultipart("alternative")
+        msg["Subject"] = "🔐 Your SAS Content Digest access code"
+        msg["From"] = EMAIL_USERNAME
+        msg["To"] = email
+        msg.attach(MIMEText(html, "html"))
+
+        with smtplib.SMTP(SMTP_SERVER, SMTP_PORT) as server:
+            server.starttls()
+            server.login(EMAIL_USERNAME, EMAIL_PASSWORD)
+            server.sendmail(EMAIL_USERNAME, [email], msg.as_string())
+
+        logger.info(f"Access code sent to {email}")
+        return True
+
+    except Exception as e:
+        logger.error(f"Failed to send access code to {email}: {e}")
+        return False

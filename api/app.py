@@ -56,6 +56,7 @@ app.include_router(health.router)
 app.include_router(subscriptions.router)
 
 # Serve static frontend files
+app.mount("/static/logos", StaticFiles(directory="logos"), name="logos")
 app.mount("/static", StaticFiles(directory="frontend"), name="static")
 
 

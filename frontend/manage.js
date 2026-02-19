@@ -1,20 +1,25 @@
 /**
  * SAS Content Digest — Manage Subscription Logic
- * Handles email lookup, subscription editing, and unsubscribe.
+ * Handles email lookup with verification code, subscription editing, and unsubscribe.
  */
 
 let currentEmail = "";
+let timerInterval = null;
 
 document.addEventListener("DOMContentLoaded", () => {
     const lookupForm = document.getElementById("lookup-form");
+    const codeForm = document.getElementById("code-form");
     const editForm = document.getElementById("edit-form");
 
-    lookupForm.addEventListener("submit", handleLookup);
+    lookupForm.addEventListener("submit", handleSendCode);
+    codeForm.addEventListener("submit", handleVerifyCode);
     editForm.addEventListener("submit", handleSave);
 });
 
 
-async function handleLookup(e) {
+// ── Step 1: Send verification code ──────────────────────────
+
+async function handleSendCode(e) {
     e.preventDefault();
 
     const emailInput = document.getElementById("lookup-email");
@@ -27,34 +32,124 @@ async function handleLookup(e) {
     }
     errorEl.textContent = "";
 
-    // Show loading
     const btn = document.getElementById("lookup-btn");
     setButtonLoading(btn, true);
 
     try {
-        const response = await fetch(`/api/subscription/${encodeURIComponent(email)}`);
+        const response = await fetch("/api/send-access-code", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email }),
+        });
+
         const data = await response.json();
 
-        if (!data.subscribed) {
-            errorEl.textContent = "No subscription found for this email. Register first!";
+        if (!response.ok) {
+            errorEl.textContent = data.detail || "Something went wrong.";
             setButtonLoading(btn, false);
             return;
         }
 
         currentEmail = email;
-        showEditForm(data);
+        showCodeStep();
     } catch (err) {
-        console.error("Lookup error:", err);
-        errorEl.textContent = "Something went wrong. Please try again.";
+        console.error("Send code error:", err);
+        errorEl.textContent = "Network error. Please try again.";
     } finally {
         setButtonLoading(btn, false);
     }
 }
 
 
-function showEditForm(data) {
-    // Hide lookup, show manage
+function showCodeStep() {
     document.getElementById("lookup-card").style.display = "none";
+    document.getElementById("code-card").style.display = "block";
+    document.getElementById("code-message").textContent =
+        `We sent a 6-digit code to ${currentEmail}. Enter it below.`;
+    document.getElementById("code-input").focus();
+
+    // Start countdown timer
+    let seconds = 60;
+    document.getElementById("timer-seconds").textContent = seconds;
+
+    if (timerInterval) clearInterval(timerInterval);
+    timerInterval = setInterval(() => {
+        seconds--;
+        document.getElementById("timer-seconds").textContent = seconds;
+        if (seconds <= 0) {
+            clearInterval(timerInterval);
+            document.getElementById("code-timer").innerHTML = "<strong>Code expired.</strong> Request a new one.";
+        }
+    }, 1000);
+}
+
+
+// ── Step 2: Verify code ──────────────────────────────────────
+
+async function handleVerifyCode(e) {
+    e.preventDefault();
+
+    const code = document.getElementById("code-input").value.trim();
+    const errorEl = document.getElementById("code-error");
+
+    if (!code || code.length !== 6) {
+        errorEl.textContent = "Please enter the 6-digit code";
+        return;
+    }
+    errorEl.textContent = "";
+
+    const btn = document.getElementById("verify-btn");
+    setButtonLoading(btn, true);
+
+    try {
+        const response = await fetch("/api/verify-access-code", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email: currentEmail, code }),
+        });
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            errorEl.textContent = data.detail || "Invalid code.";
+            setButtonLoading(btn, false);
+            return;
+        }
+
+        if (timerInterval) clearInterval(timerInterval);
+        showEditForm(data);
+    } catch (err) {
+        console.error("Verify error:", err);
+        errorEl.textContent = "Network error. Please try again.";
+        setButtonLoading(btn, false);
+    }
+}
+
+
+async function resendCode() {
+    try {
+        const response = await fetch("/api/send-access-code", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email: currentEmail }),
+        });
+
+        if (response.ok) {
+            document.getElementById("code-error").textContent = "";
+            document.getElementById("code-input").value = "";
+            showCodeStep(); // Restart timer
+            showToast("New code sent!", true);
+        }
+    } catch (err) {
+        console.error("Resend error:", err);
+    }
+}
+
+
+// ── Step 3: Edit subscription ────────────────────────────────
+
+function showEditForm(data) {
+    document.getElementById("code-card").style.display = "none";
     document.getElementById("manage-card").style.display = "block";
     document.getElementById("manage-email-display").textContent = `Subscription for ${currentEmail}`;
 
@@ -69,6 +164,11 @@ function showEditForm(data) {
     productCheckboxes.forEach((cb) => {
         cb.checked = (data.interest_products || []).includes(cb.value);
     });
+
+    // Pre-fill freetext
+    if (data.interest_freetext) {
+        document.getElementById("manage-freetext").value = data.interest_freetext;
+    }
 
     // Pre-fill frequency
     if (data.frequency) {
@@ -116,7 +216,6 @@ async function handleSave(e) {
             return;
         }
 
-        // Show success
         document.getElementById("manage-card").style.display = "none";
         document.getElementById("updated-card").style.display = "block";
         document.getElementById("updated-message").textContent = data.message;
@@ -147,7 +246,6 @@ async function handleUnsubscribe() {
             return;
         }
 
-        // Show unsubscribed state
         document.getElementById("manage-card").style.display = "none";
         document.getElementById("unsub-card").style.display = "block";
     } catch (err) {
@@ -157,6 +255,8 @@ async function handleUnsubscribe() {
 }
 
 
+// ── Helpers ──────────────────────────────────────────────────
+
 function setButtonLoading(btn, loading) {
     btn.disabled = loading;
     btn.querySelector(".btn-text").style.display = loading ? "none" : "inline";
@@ -164,12 +264,12 @@ function setButtonLoading(btn, loading) {
 }
 
 
-function showToast(message) {
+function showToast(message, isSuccess = false) {
     const existing = document.querySelector(".error-toast");
     if (existing) existing.remove();
 
     const toast = document.createElement("div");
-    toast.className = "error-toast";
+    toast.className = isSuccess ? "success-toast" : "error-toast";
     toast.textContent = message;
     document.body.appendChild(toast);
     setTimeout(() => toast.remove(), 5000);
