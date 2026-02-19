@@ -7,3 +7,5 @@ venv/
 dist/
 build/
 .DS_Store
+
+nohup.out
