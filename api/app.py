@@ -1,6 +1,6 @@
 """
 FastAPI application — serves the frontend and API routes,
-starts the APScheduler for periodic digest jobs.
+optionally starts APScheduler for periodic digest jobs.
 """
 
 import logging
@@ -13,6 +13,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 
 from api.routes import health, subscriptions
 from scheduler.runner import run_full_cycle
+from config import RUN_SCHEDULER
 
 logger = logging.getLogger(__name__)
 
@@ -24,21 +25,27 @@ scheduler = BackgroundScheduler()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Start scheduler on startup, shut down on exit."""
-    # Run daily at 06:00 UTC (08:00 Israel time)
-    scheduler.add_job(
-        run_full_cycle,
-        "cron",
-        hour=6,
-        minute=0,
-        id="daily_digest",
-        replace_existing=True,
-    )
-    scheduler.start()
-    logger.info("⏰ Scheduler started — daily digest at 06:00 UTC")
+    """Start optional in-process scheduler on startup, shut down on exit."""
+    if RUN_SCHEDULER:
+        # Run daily at 06:00 UTC (08:00 Israel time)
+        scheduler.add_job(
+            run_full_cycle,
+            "cron",
+            hour=6,
+            minute=0,
+            id="daily_digest",
+            replace_existing=True,
+        )
+        scheduler.start()
+        logger.info("⏰ In-process scheduler enabled — daily digest at 06:00 UTC")
+    else:
+        logger.info("⏭️ In-process scheduler disabled (RUN_SCHEDULER=false).")
+
     yield
-    scheduler.shutdown()
-    logger.info("Scheduler shut down.")
+
+    if scheduler.running:
+        scheduler.shutdown()
+        logger.info("In-process scheduler shut down.")
 
 
 # ──────────────────────────────────────────────────────────

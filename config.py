@@ -8,6 +8,13 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+
+def _as_bool(value: str, default: bool = False) -> bool:
+    """Parse a boolean-ish env var string."""
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
 # ============================================================
 # SAS Blogs Configuration
 # ============================================================
@@ -97,6 +104,7 @@ SUPABASE_KEY = os.getenv("SUPABASE_KEY", "")
 # App Configuration
 # ============================================================
 APP_BASE_URL = os.getenv("APP_BASE_URL", "http://localhost:8000")
+RUN_SCHEDULER = _as_bool(os.getenv("RUN_SCHEDULER", "false"), default=False)
 
 # ============================================================
 # General Settings
