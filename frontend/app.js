@@ -7,6 +7,32 @@
 let submittedEmail = "";
 let verificationToken = null;
 let verificationTimer = null;
+const SESSION_STORAGE_KEY = "sas_manage_session_token";
+
+function storeSessionToken(token) {
+    if (!token) return;
+    try {
+        localStorage.setItem(SESSION_STORAGE_KEY, token);
+    } catch (_) {
+        // Ignore storage failures.
+    }
+}
+
+function getStoredSessionToken() {
+    try {
+        return localStorage.getItem(SESSION_STORAGE_KEY) || "";
+    } catch (_) {
+        return "";
+    }
+}
+
+function appendSessionToManageLinks(token) {
+    if (!token) return;
+    const links = document.querySelectorAll('a[href="/manage.html"], a.manage-link, #manage-link-success');
+    links.forEach((link) => {
+        link.href = `/manage.html?session=${encodeURIComponent(token)}`;
+    });
+}
 
 document.addEventListener("DOMContentLoaded", () => {
     const form = document.getElementById("subscribe-form");
@@ -17,6 +43,11 @@ document.addEventListener("DOMContentLoaded", () => {
     const successCard = document.getElementById("success-card");
 
     form.addEventListener("submit", handleSubmit);
+
+    const existingSessionToken = getStoredSessionToken();
+    if (existingSessionToken) {
+        appendSessionToManageLinks(existingSessionToken);
+    }
 
     // Real-time email validation
     const emailInput = document.getElementById("email");
@@ -171,6 +202,18 @@ document.addEventListener("DOMContentLoaded", () => {
 
         // Store the email for preview requests
         submittedEmail = emailInput.value.trim().toLowerCase();
+
+        // If we got a session token, add a manage link that skips re-verification
+        if (data.session_token) {
+            storeSessionToken(data.session_token);
+            appendSessionToManageLinks(data.session_token);
+
+            const manageLink = document.getElementById("manage-link-success");
+            if (manageLink) {
+                manageLink.href = `/manage.html?session=${encodeURIComponent(data.session_token)}`;
+                manageLink.style.display = "inline-block";
+            }
+        }
     }
 
     function showToast(message) {
@@ -322,6 +365,11 @@ async function verifyEmailCode() {
 
         // Success
         verificationToken = data.verification_token;
+
+        if (data.session_token) {
+            storeSessionToken(data.session_token);
+            appendSessionToManageLinks(data.session_token);
+        }
 
         // Update UI
         document.getElementById("verification-gate").style.display = "none"; // Hide verify UI container? 

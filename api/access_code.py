@@ -126,3 +126,47 @@ def validate_verification_token(token: str) -> Optional[str]:
         return None
     except Exception:
         return None
+
+
+# ── Session tokens (time-limited, for skipping re-verification) ──
+
+SESSION_TTL_SECONDS = 24 * 60 * 60  # 24 hours
+
+
+def create_session_token(email: str) -> str:
+    """Create a signed, time-limited session token for a verified user."""
+    timestamp = str(int(time.time()))
+    payload = f"{email}:{timestamp}"
+    signature = hmac.new(SECRET_KEY, payload.encode(), hashlib.sha256).hexdigest()
+    return f"{email}:{timestamp}:{signature}"
+
+
+def validate_session_token(token: str) -> Optional[str]:
+    """
+    Validate a session token. Returns the email if valid and not expired,
+    None otherwise.
+    """
+    try:
+        if not token or token.count(":") < 2:
+            return None
+
+        # Split into email, timestamp, signature
+        parts = token.rsplit(":", 2)
+        if len(parts) != 3:
+            return None
+
+        email, timestamp_str, signature = parts
+        payload = f"{email}:{timestamp_str}"
+        expected_signature = hmac.new(SECRET_KEY, payload.encode(), hashlib.sha256).hexdigest()
+
+        if not hmac.compare_digest(signature, expected_signature):
+            return None
+
+        # Check expiry
+        created_at = int(timestamp_str)
+        if time.time() - created_at > SESSION_TTL_SECONDS:
+            return None
+
+        return email
+    except Exception:
+        return None

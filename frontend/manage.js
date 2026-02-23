@@ -5,6 +5,40 @@
 
 let currentEmail = "";
 let timerInterval = null;
+const SESSION_STORAGE_KEY = "sas_manage_session_token";
+
+function getStoredSessionToken() {
+    try {
+        return localStorage.getItem(SESSION_STORAGE_KEY) || "";
+    } catch (_) {
+        return "";
+    }
+}
+
+function storeSessionToken(token) {
+    if (!token) return;
+    try {
+        localStorage.setItem(SESSION_STORAGE_KEY, token);
+    } catch (_) {
+        // Ignore storage failures and continue with in-memory flow.
+    }
+}
+
+function clearStoredSessionToken() {
+    try {
+        localStorage.removeItem(SESSION_STORAGE_KEY);
+    } catch (_) {
+        // Ignore storage failures.
+    }
+}
+
+function appendSessionToManageLinks(token) {
+    if (!token) return;
+    const links = document.querySelectorAll('a[href="/manage.html"], a.manage-link');
+    links.forEach((link) => {
+        link.href = `/manage.html?session=${encodeURIComponent(token)}`;
+    });
+}
 
 document.addEventListener("DOMContentLoaded", () => {
     const lookupForm = document.getElementById("lookup-form");
@@ -14,6 +48,13 @@ document.addEventListener("DOMContentLoaded", () => {
     lookupForm.addEventListener("submit", handleSendCode);
     codeForm.addEventListener("submit", handleVerifyCode);
     editForm.addEventListener("submit", handleSave);
+
+    // Check for session token in URL (from registration flow)
+    const params = new URLSearchParams(window.location.search);
+    const sessionToken = params.get("session") || getStoredSessionToken();
+    if (sessionToken) {
+        validateSessionToken(sessionToken);
+    }
 });
 
 
@@ -116,6 +157,11 @@ async function handleVerifyCode(e) {
             return;
         }
 
+        if (data.session_token) {
+            storeSessionToken(data.session_token);
+            appendSessionToManageLinks(data.session_token);
+        }
+
         if (timerInterval) clearInterval(timerInterval);
         showEditForm(data);
     } catch (err) {
@@ -146,7 +192,52 @@ async function resendCode() {
 }
 
 
-// ── Step 3: Edit subscription ────────────────────────────────
+// ── Session token auto-authentication ───────────────────────
+
+async function validateSessionToken(token) {
+    // Show a loading state on the lookup card
+    const lookupCard = document.getElementById("lookup-card");
+    const lookupBtn = document.getElementById("lookup-btn");
+    if (lookupBtn) setButtonLoading(lookupBtn, true);
+
+    try {
+        const response = await fetch("/api/validate-session", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ session_token: token }),
+        });
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            // Token invalid/expired — fall back to normal flow
+            clearStoredSessionToken();
+            if (lookupBtn) setButtonLoading(lookupBtn, false);
+            // Clean the URL parameter silently
+            window.history.replaceState({}, document.title, "/manage.html");
+            return;
+        }
+
+        // Session valid — set email and jump to edit form
+        currentEmail = data.email;
+        if (data.session_token) {
+            storeSessionToken(data.session_token);
+            appendSessionToManageLinks(data.session_token);
+        } else {
+            storeSessionToken(token);
+            appendSessionToManageLinks(token);
+        }
+        lookupCard.style.display = "none";
+        showEditForm(data);
+
+        // Clean the URL parameter
+        window.history.replaceState({}, document.title, "/manage.html");
+    } catch (err) {
+        console.error("Session validation error:", err);
+        if (lookupBtn) setButtonLoading(lookupBtn, false);
+        window.history.replaceState({}, document.title, "/manage.html");
+    }
+}
 
 function showEditForm(data) {
     document.getElementById("code-card").style.display = "none";
@@ -230,13 +321,19 @@ async function handleSave(e) {
 async function handleUnsubscribe(e) {
     if (e) e.preventDefault();
 
-    console.log("Unsubscribe clicked");
+    if (!currentEmail) {
+        showToast("Please verify your email first.");
+        return;
+    }
+
     if (!confirm("Are you sure you want to unsubscribe? You will stop receiving digest emails.")) {
         return;
     }
 
+    const btn = document.getElementById("unsubscribe-btn");
+    btn.disabled = true;
+
     try {
-        console.log("Sending unsubscribe request...");
         const response = await fetch("/api/unsubscribe", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -247,14 +344,17 @@ async function handleUnsubscribe(e) {
 
         if (!response.ok) {
             showToast(data.detail || "Unsubscribe failed");
+            btn.disabled = false;
             return;
         }
 
+        clearStoredSessionToken();
         document.getElementById("manage-card").style.display = "none";
         document.getElementById("unsub-card").style.display = "block";
     } catch (err) {
         console.error("Unsubscribe error:", err);
         showToast("Network error. Please try again.");
+        btn.disabled = false;
     }
 }
 

@@ -158,7 +158,17 @@ def deactivate_subscription(email: str) -> bool:
     if not user:
         return False
     client = get_client()
-    client.table("subscriptions").update({"is_active": False}).eq("user_id", user["id"]).execute()
+    existing = (
+        client.table("subscriptions")
+        .select("id")
+        .eq("user_id", user["id"])
+        .eq("is_active", True)
+        .execute()
+    )
+    if not existing.data:
+        return False
+
+    client.table("subscriptions").update({"is_active": False}).eq("user_id", user["id"]).eq("is_active", True).execute()
     return True
 
 

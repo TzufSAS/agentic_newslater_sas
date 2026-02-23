@@ -191,6 +191,7 @@ body {
 
 .card-header {
     margin-bottom: 32px;
+    text-align: center;
 }
 
 .card-header h2 {
@@ -203,6 +204,8 @@ body {
 .card-header p {
     color: var(--text-secondary);
     font-size: 14px;
+    max-width: 620px;
+    margin: 0 auto;
 }
 
 /* --- Form Sections --- */
@@ -312,9 +315,9 @@ body {
 
 /* --- Chip Checkboxes --- */
 .checkbox-grid {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
 }
 
 .chip {
@@ -326,7 +329,11 @@ body {
 }
 
 .chip span {
-    display: inline-block;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-height: 40px;
     padding: 8px 16px;
     border: 1.5px solid var(--border);
     border-radius: 100px;
@@ -335,6 +342,7 @@ body {
     background: #fafbfc;
     transition: all var(--transition);
     user-select: none;
+    text-align: center;
 }
 
 .chip span:hover {
@@ -427,6 +435,29 @@ body {
     cursor: pointer;
     transition: all var(--transition);
     box-shadow: 0 4px 14px rgba(0, 102, 204, 0.3);
+}
+
+#registration-card .form-section h3,
+#registration-card #preferences-section .form-section h3 {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 10px;
+    text-align: center;
+}
+
+#registration-card .form-hint,
+#registration-card #preferences-section .form-hint {
+    text-align: center;
+}
+
+#registration-card .checkbox-grid {
+    padding: 0 14px;
+}
+
+#registration-card #submit-btn {
+    width: min(340px, calc(100% - 28px)) !important;
+    margin: 18px auto 0 !important;
 }
 
 .submit-btn:hover:not(:disabled) {
@@ -643,6 +674,18 @@ body {
 
 .manage-actions .submit-btn {
     flex: 1;
+}
+
+@media (max-width: 900px) {
+    .checkbox-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 600px) {
+    .checkbox-grid {
+        grid-template-columns: 1fr;
+    }
 }
 
 .unsubscribe-btn {

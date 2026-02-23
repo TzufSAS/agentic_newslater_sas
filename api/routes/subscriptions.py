@@ -28,6 +28,8 @@ from api.access_code import (
     verify_code,
     create_verification_token,
     validate_verification_token,
+    create_session_token,
+    validate_session_token,
 )
 
 logger = logging.getLogger(__name__)
@@ -35,7 +37,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["subscriptions"])
 
 
-@router.post("/subscribe", response_model=SubscribeResponse)
+@router.post("/subscribe")
 async def subscribe(req: SubscribeRequest):
     """
     Register a new user and create their subscription.
@@ -111,11 +113,15 @@ async def subscribe(req: SubscribeRequest):
                 
         logger.info(f"Subscription created for {req.email} (frequency: {req.frequency})")
 
-        return SubscribeResponse(
-            success=True,
-            message="Subscription created and verified successfully!",
-            interest_summary=interest_profile[:500],
-        )
+        # Generate session token so user can access manage page without re-verification
+        session_token = create_session_token(req.email)
+
+        return {
+            "success": True,
+            "message": "Subscription created and verified successfully!",
+            "interest_summary": interest_profile[:500],
+            "session_token": session_token,
+        }
 
     except HTTPException:
         raise
@@ -275,10 +281,12 @@ async def verify_manage_code(req: dict):
     if not verify_code(email, code):
         raise HTTPException(status_code=401, detail="Invalid or expired code. Please request a new one.")
 
-    # Code verified — return subscription data
+    # Code verified — return subscription data + session token
     sub = get_subscription_by_email(email)
     if not sub:
         raise HTTPException(status_code=404, detail="No active subscription found.")
+
+    session_token = create_session_token(email)
 
     return {
         "success": True,
@@ -287,14 +295,7 @@ async def verify_manage_code(req: dict):
         "interest_products": sub.get("interest_products", []),
         "interest_freetext": sub.get("interest_freetext", ""),
         "frequency": sub.get("frequency", "daily"),
-    }
-    return {
-        "success": True,
-        "subscribed": True,
-        "interest_topics": sub.get("interest_topics", []),
-        "interest_products": sub.get("interest_products", []),
-        "interest_freetext": sub.get("interest_freetext", ""),
-        "frequency": sub.get("frequency", "daily"),
+        "session_token": session_token,
     }
 
 
@@ -333,9 +334,43 @@ async def verify_registration_code(req: dict):
 
     # Generate signed token
     token = create_verification_token(email)
+    session_token = create_session_token(email)
 
     return {
         "success": True,
         "message": "Email verified.",
-        "verification_token": token
+        "verification_token": token,
+        "session_token": session_token,
+    }
+
+
+@router.post("/validate-session")
+async def validate_session(req: dict):
+    """
+    Validate a session token and return subscription data.
+    Used by the manage page to skip email re-verification.
+    """
+    token = req.get("session_token", "")
+    if not token:
+        raise HTTPException(status_code=400, detail="Missing session token.")
+
+    email = validate_session_token(token)
+    if not email:
+        raise HTTPException(status_code=401, detail="Invalid or expired session.")
+
+    sub = get_subscription_by_email(email)
+    if not sub:
+        raise HTTPException(status_code=404, detail="No active subscription found.")
+
+    refreshed_session_token = create_session_token(email)
+
+    return {
+        "success": True,
+        "subscribed": True,
+        "email": email,
+        "interest_topics": sub.get("interest_topics", []),
+        "interest_products": sub.get("interest_products", []),
+        "interest_freetext": sub.get("interest_freetext", ""),
+        "frequency": sub.get("frequency", "daily"),
+        "session_token": refreshed_session_token,
     }
