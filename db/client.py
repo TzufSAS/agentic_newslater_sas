@@ -272,7 +272,7 @@ def get_relevant_articles_for_hash(interest_hash: str, since_date: date) -> List
         .select("*, scraped_articles(*)")
         .eq("interest_hash", interest_hash)
         .eq("is_relevant", True)
-        .gte("analyzed_at", since_date.isoformat())
+        .gte("scraped_articles.published", since_date.isoformat())
         .order("relevance_score", desc=True)
         .execute()
     )

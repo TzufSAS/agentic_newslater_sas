@@ -87,7 +87,7 @@ def analyze_relevance(articles: List[Article]) -> List[Article]:
 
         prompt = f"""{USER_INTEREST_PROFILE}
 
-Below is a list of articles scraped from SAS websites. For each article, determine if it is relevant to the user based on the interest profile above.
+Below is a list of items scraped from SAS sources (blogs, communities, and YouTube videos). For each item, determine if it is relevant to the user based on the interest profile above.
 
 Return a JSON array with one object per article. Each object must have:
 - "id": the article ID from the input
@@ -204,7 +204,7 @@ def analyze_relevance_for_profile(articles: List[Article], interest_profile: str
 
         prompt = f"""{interest_profile}
 
-Below is a list of articles scraped from SAS websites. For each article, determine if it is relevant to the user based on the interest profile above.
+Below is a list of items scraped from SAS sources (blogs, communities, and YouTube videos). For each item, determine if it is relevant to the user based on the interest profile above.
 
 Return a JSON array with one object per article. Each object must have:
 - "id": the article ID from the input

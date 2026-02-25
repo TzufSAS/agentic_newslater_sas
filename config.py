@@ -53,6 +53,34 @@ COMMUNITIES_PAGE_URL = "https://communities.sas.com/t5/SAS-Communities-Library/t
 COMMUNITIES_RSS_URL = "https://communities.sas.com/t5/SAS-Communities-Library/tkb-p/library/rss/board?board.id=library"
 
 # ============================================================
+# YouTube Configuration
+# ============================================================
+YOUTUBE_CHANNELS = [
+    {
+        "name": "SAS Software",
+        "url": "https://www.youtube.com/@SASSoftware/videos",
+        "source": "SAS YouTube (Official)",
+    },
+]
+
+YOUTUBE_INFLUENCER_CHANNELS = [
+    {
+        "name": "SAS Users",
+        "url": "https://www.youtube.com/@SASUsers/videos",
+        "source": "SAS YouTube (Influencers)",
+    },
+    {
+        "name": "David Weik",
+        "url": "https://www.youtube.com/@DavidWeik/videos",
+        "source": "SAS YouTube (Influencers)",
+    },
+]
+
+# Max lookback window used during scraping to support weekly/monthly digests
+YOUTUBE_LOOKBACK_DAYS = 30
+YOUTUBE_MAX_ITEMS_PER_CHANNEL = 50
+
+# ============================================================
 # LLM / Relevance Configuration
 # ============================================================
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")

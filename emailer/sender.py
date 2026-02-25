@@ -35,10 +35,14 @@ def _compose_html(articles: List[Article], llm_used: bool = True) -> str:
     # Group by source
     blog_articles = [a for a in articles if a.source == "SAS Blogs"]
     community_articles = [a for a in articles if a.source == "SAS Communities"]
+    youtube_official = [a for a in articles if a.source == "SAS YouTube (Official)"]
+    youtube_influencers = [a for a in articles if a.source == "SAS YouTube (Influencers)"]
 
     # Sort each group by relevance score (highest first)
     blog_articles.sort(key=lambda a: a.relevance_score, reverse=True)
     community_articles.sort(key=lambda a: a.relevance_score, reverse=True)
+    youtube_official.sort(key=lambda a: a.relevance_score, reverse=True)
+    youtube_influencers.sort(key=lambda a: a.relevance_score, reverse=True)
 
     html = f"""
 <!DOCTYPE html>
@@ -128,6 +132,8 @@ def _compose_html(articles: List[Article], llm_used: bool = True) -> str:
 
     html += _render_section(blog_articles, "SAS Blogs", "📝")
     html += _render_section(community_articles, "SAS Communities", "💬")
+    html += _render_section(youtube_official, "SAS YouTube (Official)", "🎥")
+    html += _render_section(youtube_influencers, "SAS YouTube (Influencers)", "🎥")
 
     html += f"""
                         </td>
