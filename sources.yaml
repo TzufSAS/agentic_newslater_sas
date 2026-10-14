@@ -16,13 +16,14 @@ sources:
   # SAS Users channel (@SASUsers)
   - {id: yt-sasusers, name: SAS Users (YouTube), type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCWOfmTlbeesYiDJNflqsWQA"}
   # David Weik (@DavidWeik); posts rarely (every ~6 weeks), so allow a longer silence
-  - {id: yt-davidweik, name: David Weik (YouTube), type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCnWSs3FDzdvJF8G4HuiteAw", silent_after_days: 45}
+  - {id: yt-davidweik, name: David Weik (YouTube), type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCnWSs3FDzdvJF8G4HuiteAw", silent_after_days: 60}
 
-  # --- PLACEHOLDERS: entries still to be added (do not enable before the fetcher type exists) ---
-  # sassoftware-github: commits to the default branch of a shortlist of github.com/sassoftware repos.
-  #   type: github_org_commits. Needs GITHUB_TOKEN (the workflow passes ${{ github.token }}).
-  # - {id: sassoftware-github, name: SAS Software on GitHub, type: github_org_commits}
-  #
+  # GitHub: every public, non-archived, non-fork repo of the sassoftware org. One item per repo
+  # per complete UTC day with commits (commit messages only, never code; bots and merges dropped).
+  # Claude's score filters out irrelevant repos. Uses GITHUB_TOKEN when set (the workflow passes it).
+  - {id: gh-sassoftware, name: SAS Software (GitHub), type: github_org_commits, org: sassoftware}
+
+  # --- PLACEHOLDER: entry still to be added (do not enable before the fetcher type exists) ---
   # viya-whats-new: Viya "What's New" documentation page, read with one Claude extraction call.
   #   type: claude_extract. Needs ANTHROPIC_API_KEY.
   # - {id: viya-whats-new, name: SAS Viya What's New, type: claude_extract}

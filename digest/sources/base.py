@@ -38,6 +38,9 @@ class FetchResult:
     # Set on an ok result that is only partly trustworthy (some requests failed, a page
     # parsed to nothing). The pipeline turns these into a "degraded" alert.
     warnings: list[str] = field(default_factory=list)
+    # Claude calls made while fetching (claude_extract), one dict per request with the shape
+    # of digest.enrich.CallRecord.as_dict(). The pipeline adds their tokens/cost to the run.
+    calls: list[dict] = field(default_factory=list)
 
 
 class SourceConfig(pydantic.BaseModel):
@@ -83,12 +86,14 @@ def run_fetcher(source: SourceConfig, since: datetime) -> FetchResult:
     try:
         result = fetcher.fetch(source, since)
     except Exception as e:  # noqa: BLE001 - contract: never raise
+        calls = getattr(e, "calls", None)  # Claude calls made before the failure still cost money
         return FetchResult(
             source_id=source.id,
             items=[],
             ok=False,
             error=f"{type(e).__name__}: {e}",
             duration_s=time.monotonic() - start,
+            calls=list(calls) if isinstance(calls, list) else [],
         )
     result.duration_s = time.monotonic() - start
     return result
