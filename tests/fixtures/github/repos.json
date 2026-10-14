@@ -1,0 +1,85 @@
+[
+ {
+  "name": "alpha",
+  "full_name": "sassoftware/alpha",
+  "default_branch": "main",
+  "pushed_at": "2026-10-13T15:00:00Z",
+  "archived": false,
+  "fork": false,
+  "description": "Alpha toolkit\nfor SAS Viya  users",
+  "topics": [
+   "viya",
+   "python"
+  ]
+ },
+ {
+  "name": "beta-archived",
+  "full_name": "sassoftware/beta-archived",
+  "default_branch": "main",
+  "pushed_at": "2026-10-13T10:00:00Z",
+  "archived": true,
+  "fork": false,
+  "description": null,
+  "topics": []
+ },
+ {
+  "name": "gamma-fork",
+  "full_name": "sassoftware/gamma-fork",
+  "default_branch": "main",
+  "pushed_at": "2026-10-13T09:00:00Z",
+  "archived": false,
+  "fork": true,
+  "description": null,
+  "topics": []
+ },
+ {
+  "name": "Sas-Internal",
+  "full_name": "sassoftware/Sas-Internal",
+  "default_branch": "main",
+  "pushed_at": "2026-10-12T20:00:00Z",
+  "archived": false,
+  "fork": false,
+  "description": null,
+  "topics": []
+ },
+ {
+  "name": "epsilon",
+  "full_name": "sassoftware/epsilon",
+  "default_branch": "develop",
+  "pushed_at": "2026-10-12T08:00:00Z",
+  "archived": false,
+  "fork": false,
+  "description": "Epsilon",
+  "topics": []
+ },
+ {
+  "name": "empty-repo",
+  "full_name": "sassoftware/empty-repo",
+  "default_branch": "main",
+  "pushed_at": null,
+  "archived": false,
+  "fork": false,
+  "description": null,
+  "topics": []
+ },
+ {
+  "name": "old-repo",
+  "full_name": "sassoftware/old-repo",
+  "default_branch": "main",
+  "pushed_at": "2026-09-01T00:00:00Z",
+  "archived": false,
+  "fork": false,
+  "description": null,
+  "topics": []
+ },
+ {
+  "name": "zeta-never-fetched",
+  "full_name": "sassoftware/zeta-never-fetched",
+  "default_branch": "main",
+  "pushed_at": "2026-08-01T00:00:00Z",
+  "archived": false,
+  "fork": false,
+  "description": null,
+  "topics": []
+ }
+]
