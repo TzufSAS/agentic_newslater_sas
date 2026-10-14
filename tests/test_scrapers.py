@@ -1,0 +1,301 @@
+"""Offline tests for the legacy scrapers (no network, no Playwright)."""
+
+import sys
+import types
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+import requests
+
+from scrapers import blogs_scraper, communities_scraper, youtube_scraper
+
+FIXTURES = Path(__file__).parent / "fixtures" / "legacy"
+BLOGS_HTML = (FIXTURES / "blogs_topic.html").read_text(encoding="utf-8")
+COMMUNITIES_HTML = (FIXTURES / "communities_page.html").read_text(encoding="utf-8")
+FIXTURE_DATES = ("September 8, 2026", "August 13, 2026", "August 7, 2026")
+UTC = timezone.utc
+
+
+def blogs_page(*dates: str) -> str:
+    """The fixture topic page with its three visible post dates replaced."""
+    html = BLOGS_HTML
+    for old, new in zip(FIXTURE_DATES, dates):
+        html = html.replace(f">{old}<", f">{new}<")
+    return html
+
+
+class FakeResponse:
+    def __init__(self, text="", status=200):
+        self.text = text
+        self.status_code = status
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise requests.HTTPError(f"{self.status_code} error")
+
+
+@pytest.fixture
+def fake_get(monkeypatch):
+    """Route blogs_scraper's requests.get to a dict of url -> FakeResponse | Exception."""
+    routes: dict = {}
+    calls: list[str] = []
+
+    def get(url, headers=None, timeout=None):
+        calls.append(url)
+        resp = routes.get(url, FakeResponse(status=404))
+        if isinstance(resp, Exception):
+            raise resp
+        return resp
+
+    monkeypatch.setattr(blogs_scraper.requests, "get", get)
+    monkeypatch.setattr(blogs_scraper, "REQUEST_DELAY", 0)
+    return routes, calls
+
+
+def topic_url(slug, page=1):
+    if page == 1:
+        return f"https://blogs.sas.com/content/topic/{slug}/"
+    return f"https://blogs.sas.com/content/topic/{slug}/page/{page}/"
+
+
+# ---------------------------------------------------------------- blogs
+
+
+def test_blogs_fixture_parses():
+    arts = blogs_scraper._parse_blog_page(BLOGS_HTML, "Cloud")
+    assert [a.date for a in arts] == list(FIXTURE_DATES)
+    assert arts[0].title == "What comes after the AI investment?"
+    assert arts[0].author == "Smriti Rao"
+    assert arts[0].url.startswith("https://blogs.sas.com/content/sascom/2026/09/08/")
+
+
+def test_blogs_since_filters_and_stops_paginating(fake_get):
+    routes, calls = fake_get
+    routes[topic_url("cloud")] = FakeResponse(BLOGS_HTML)
+    routes[topic_url("cloud", 2)] = FakeResponse(BLOGS_HTML)
+
+    since = datetime(2026, 8, 13, 18, 0, tzinfo=UTC)  # date-level comparison: Aug 13 kept
+    arts = blogs_scraper.scrape_blogs(since=since, topics={"cloud": "Cloud"})
+
+    assert [a.date for a in arts] == ["September 8, 2026", "August 13, 2026"]
+    assert calls == [topic_url("cloud")]  # page 1 had an older post -> no page 2
+
+
+def test_blogs_paginates_while_all_posts_are_recent(fake_get):
+    routes, calls = fake_get
+    routes[topic_url("cloud")] = FakeResponse(
+        blogs_page("October 13, 2026", "October 12, 2026", "October 11, 2026")
+    )
+    routes[topic_url("cloud", 2)] = FakeResponse(BLOGS_HTML)  # Sep/Aug -> older
+    since = datetime(2026, 10, 1, tzinfo=UTC)
+
+    arts = blogs_scraper.scrape_blogs(since=since, topics={"cloud": "Cloud"})
+
+    assert len(arts) == 3  # page 2 posts share URLs with page 1 -> deduped / too old
+    assert calls == [topic_url("cloud"), topic_url("cloud", 2)]
+
+
+def test_blogs_max_pages_respected(fake_get):
+    routes, calls = fake_get
+    recent = blogs_page("October 13, 2026", "October 13, 2026", "October 13, 2026")
+    for p in (1, 2, 3):
+        routes[topic_url("cloud", p)] = FakeResponse(recent)
+    blogs_scraper.scrape_blogs(
+        since=datetime(2026, 10, 1, tzinfo=UTC), topics={"cloud": "Cloud"}, max_pages=2
+    )
+    assert calls == [topic_url("cloud"), topic_url("cloud", 2)]
+
+
+def test_blogs_default_keeps_only_yesterday(fake_get, monkeypatch):
+    routes, calls = fake_get
+    routes[topic_url("cloud")] = FakeResponse(BLOGS_HTML)
+    monkeypatch.setattr(blogs_scraper, "_get_yesterday_date", lambda: datetime(2026, 8, 13, 9))
+
+    arts = blogs_scraper.scrape_blogs(topics={"cloud": "Cloud"})
+
+    assert [a.date for a in arts] == ["August 13, 2026"]  # Sep 8 is newer than yesterday
+    assert calls == [topic_url("cloud")]
+
+
+def test_blogs_default_topics_is_config(fake_get):
+    routes, calls = fake_get
+    blogs_scraper.scrape_blogs()  # every URL 404s
+    assert len(calls) == len(blogs_scraper.BLOG_TOPICS)
+
+
+def test_blogs_dedupes_across_topics(fake_get):
+    routes, _ = fake_get
+    routes[topic_url("cloud")] = FakeResponse(BLOGS_HTML)
+    routes[topic_url("analytics")] = FakeResponse(BLOGS_HTML)
+    arts = blogs_scraper.scrape_blogs(
+        since=datetime(2026, 1, 1, tzinfo=UTC), topics={"cloud": "Cloud", "analytics": "Analytics"}
+    )
+    assert len(arts) == 3
+
+
+@pytest.mark.parametrize(
+    "failure", [requests.ConnectionError("down"), FakeResponse(status=503)]
+)
+def test_blogs_strict_raises_when_every_request_fails(fake_get, failure):
+    routes, _ = fake_get
+    for slug in ("cloud", "analytics"):
+        routes[topic_url(slug)] = failure
+    topics = {"cloud": "Cloud", "analytics": "Analytics"}
+
+    assert blogs_scraper.scrape_blogs(since=datetime(2026, 1, 1, tzinfo=UTC), topics=topics) == []
+    with pytest.raises(RuntimeError, match="all 2 HTTP requests failed"):
+        blogs_scraper.scrape_blogs(since=datetime(2026, 1, 1, tzinfo=UTC), topics=topics, strict=True)
+
+
+def test_blogs_strict_ok_on_partial_failure(fake_get):
+    routes, _ = fake_get
+    routes[topic_url("cloud")] = FakeResponse(BLOGS_HTML)
+    routes[topic_url("analytics")] = requests.ConnectionError("down")
+    arts = blogs_scraper.scrape_blogs(
+        since=datetime(2026, 9, 1, tzinfo=UTC),
+        topics={"cloud": "Cloud", "analytics": "Analytics"},
+        strict=True,
+    )
+    assert [a.date for a in arts] == ["September 8, 2026"]
+
+
+# ---------------------------------------------------------- communities
+
+
+def test_is_too_old_absolute_date_fixed():
+    # Used to call datetime(12, 15, 2025) -> ValueError -> never "too old".
+    assert communities_scraper._is_too_old("12-15-2025") is True
+    assert communities_scraper._is_too_old("‎12-15-2025") is True
+    today = datetime.now().strftime("%m-%d-%Y")
+    assert communities_scraper._is_too_old(today) is False
+
+
+def test_is_too_old_default_relative_unchanged():
+    assert communities_scraper._is_too_old("3 weeks ago") is True
+    assert communities_scraper._is_too_old("5 days ago") is True
+    assert communities_scraper._is_too_old("2 days ago") is False
+    assert communities_scraper._is_too_old("yesterday") is False
+
+
+def test_recency_with_since():
+    since = datetime.now(UTC) - timedelta(days=3)
+    assert communities_scraper._is_recent_date("2 days ago", since) is True
+    assert communities_scraper._is_too_old("2 days ago", since) is False
+    assert communities_scraper._is_recent_date("5 days ago", since) is False
+    assert communities_scraper._is_too_old("5 days ago", since) is True
+    assert communities_scraper._is_too_old("12-15-2025", since) is True
+    # Unparseable: neither recent nor too old
+    assert communities_scraper._is_recent_date("sometime", since) is False
+    assert communities_scraper._is_too_old("sometime", since) is False
+    # Without since, "2 days ago" is not in the default ~36h window
+    assert communities_scraper._is_recent_date("2 days ago") is False
+
+
+def install_fake_playwright(monkeypatch, pages: dict, fail=False):
+    visited: list[str] = []
+
+    class Page:
+        def goto(self, url, wait_until=None, timeout=None):
+            visited.append(url)
+            if fail:
+                raise TimeoutError("navigation timeout")
+
+        def wait_for_timeout(self, ms):
+            pass
+
+        def query_selector(self, selector):
+            return None
+
+        def content(self):
+            return pages.get(visited[-1], "<html><body></body></html>")
+
+    class Browser:
+        def new_context(self, **kw):
+            return types.SimpleNamespace(new_page=Page)
+
+        def close(self):
+            pass
+
+    @contextmanager
+    def sync_playwright():
+        yield types.SimpleNamespace(
+            chromium=types.SimpleNamespace(launch=lambda headless=True: Browser())
+        )
+
+    mod = types.ModuleType("playwright.sync_api")
+    mod.sync_playwright = sync_playwright
+    monkeypatch.setitem(sys.modules, "playwright", types.ModuleType("playwright"))
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", mod)
+    return visited
+
+
+BASE = "https://communities.sas.com/t5/SAS-Communities-Library/tkb-p/library"
+
+
+@pytest.mark.parametrize("since", [None, "2d"])
+def test_communities_scrape_filters_and_stops(monkeypatch, since):
+    visited = install_fake_playwright(monkeypatch, {BASE: COMMUNITIES_HTML})
+    since_dt = datetime.now(UTC) - timedelta(days=2) if since else None
+
+    arts = communities_scraper.scrape_communities(since=since_dt)
+
+    assert [a.title for a in arts] == [
+        "Agentic AI workflows with SAS Viya",
+        "Deploying models to Azure from Model Manager",
+    ]
+    assert arts[0].url == f"https://communities.sas.com/t5/SAS-Communities-Library/Agentic-AI-workflows-with-SAS-Viya/ta-p/950001"
+    assert arts[0].author == "alice_sas"
+    assert arts[0].topics == ["SAS Viya", "AI Agents"]
+    assert arts[1].date == "yesterday"
+    assert visited == [BASE]  # old posts on page 1 -> stop
+
+
+def test_communities_paginates_when_page_all_recent(monkeypatch):
+    recent_only = COMMUNITIES_HTML.split('<div class="lia-row">')
+    page1 = '<div class="lia-row">'.join(recent_only[:3]) + "</div></body></html>"
+    visited = install_fake_playwright(monkeypatch, {BASE: page1, f"{BASE}/page/2": COMMUNITIES_HTML})
+    arts = communities_scraper.scrape_communities(
+        since=datetime.now(UTC) - timedelta(days=2), max_pages=3
+    )
+    assert visited == [BASE, f"{BASE}/page/2"]
+    assert len(arts) == 2  # page 2 repeats the same URLs
+
+
+def test_communities_strict_when_all_loads_fail(monkeypatch):
+    install_fake_playwright(monkeypatch, {}, fail=True)
+    assert communities_scraper.scrape_communities() == []
+    with pytest.raises(RuntimeError, match="page loads failed"):
+        communities_scraper.scrape_communities(strict=True)
+
+
+def test_communities_strict_when_playwright_missing(monkeypatch):
+    monkeypatch.setitem(sys.modules, "playwright", None)
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", None)
+    assert communities_scraper.scrape_communities() == []
+    with pytest.raises(RuntimeError, match="Playwright is not installed"):
+        communities_scraper.scrape_communities(strict=True)
+
+
+# --------------------------------------------------------------- youtube
+
+
+@pytest.mark.parametrize(
+    "text,days",
+    [
+        ("1 month ago", 30),
+        ("3 months ago", 90),
+        ("1 year ago", 365),
+        ("2 years ago", 730),
+        ("Streamed 3 days ago", 3),
+        ("2 weeks ago", 14),
+        ("5 hours ago", 0),
+        ("yesterday", 1),
+        ("לפני יומיים", 2),
+        ("", None),
+        ("garbage", None),
+    ],
+)
+def test_youtube_relative_days(text, days):
+    assert youtube_scraper._parse_relative_days(text) == days

@@ -143,6 +143,12 @@ def _parse_relative_days(text: str) -> Optional[int]:
     m = re.search(r"\b(\d+)\s*week", t)
     if m:
         return int(m.group(1)) * 7
+    m = re.search(r"\b(\d+)\s*month", t)
+    if m:
+        return int(m.group(1)) * 30
+    m = re.search(r"\b(\d+)\s*year", t)
+    if m:
+        return int(m.group(1)) * 365
     if any(k in t for k in ["hour", "minute", "second", "just now", "moment"]):
         return 0
 
