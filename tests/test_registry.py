@@ -79,3 +79,68 @@ def test_cli_bad_profile_exits_2(tmp_path, capsys):
     p.write_text("name: no id\n")
     assert main(["run", "--dry-run", "--profile", str(p), "--db", str(tmp_path / "x.db")]) == 2
     assert "'id'" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------- full profile (milestone 3)
+
+from digest.registry import load_profile  # noqa: E402
+
+
+def test_repo_profile_loads_with_topics():
+    from pathlib import Path
+
+    p = load_profile(Path(__file__).parent.parent / "profile.yaml")
+    assert p.id == "tzuf"
+    assert p.topics[0] == "AI agents" and p.topics[-1] == "Other"
+    assert "AI Agents" in p.interests
+
+
+def test_profile_topics_normalised(tmp_path):
+    p = tmp_path / "profile.yaml"
+    p.write_text("id: x\ninterests: stuff\ntopics: [other, ' A  b ', C]\n")
+    assert load_profile(p).topics == ["A b", "C", "Other"]
+
+
+@pytest.mark.parametrize("text", [
+    "id: x\ninterests: stuff\n",  # no topics
+    "id: x\ninterests: '  '\ntopics: [A]\n",  # blank interests
+    "id: x\ninterests: s\ntopics: [A, a]\n",  # duplicate
+    "id: x\ninterests: s\ntopics: [Other]\n",  # nothing but Other
+    "id: x\ninterests: s\ntopics: [A, '']\n",
+])
+def test_profile_rejects_bad(tmp_path, text):
+    p = tmp_path / "profile.yaml"
+    p.write_text(text)
+    with pytest.raises(ValueError):
+        load_profile(p)
+
+
+def _args(**kw):
+    import argparse
+
+    return argparse.Namespace(**{"no_enrich": False, "model": None, **kw})
+
+
+def test_cli_enrich_options(monkeypatch, capsys):
+    import digest.cli as cli
+    from digest.registry import Profile
+
+    prof = Profile(id="x", interests="s", topics=["A"])
+    assert cli._enrich_options(_args(no_enrich=True), prof) is None
+
+    # no key: clear warning, client None, run continues
+    o = cli._enrich_options(_args(), prof)
+    assert o.client is None and o.unavailable_reason == "ANTHROPIC_API_KEY is not set"
+    assert "ANTHROPIC_API_KEY is not set" in capsys.readouterr().err
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-not-real")
+    monkeypatch.setattr(cli, "make_client", lambda: "CLIENT")
+    o = cli._enrich_options(_args(), prof)
+    assert (o.client, o.model, o.fallback_model) == ("CLIENT", "claude-haiku-5-5", "claude-sonnet-5-5")
+    monkeypatch.setenv("DIGEST_MODEL", "claude-opus-5-5")
+    assert cli._enrich_options(_args(), prof).model == "claude-opus-5-5"
+    o = cli._enrich_options(_args(model="claude-sonnet-5-5"), prof)  # --model wins; same as fallback -> none
+    assert o.model == "claude-sonnet-5-5" and o.fallback_model is None
+    monkeypatch.setenv("DIGEST_FALLBACK_MODEL", "")
+    assert cli._enrich_options(_args(), prof).fallback_model is None
+    assert "sk-test-not-real" not in capsys.readouterr().err

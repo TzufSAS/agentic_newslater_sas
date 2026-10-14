@@ -164,7 +164,8 @@ def _sections(d: Digest) -> list[_Section]:
         sections.append(_Section(
             "Top picks", [_item_view(i, show_source=True) for i in top], accent=True))
 
-    rest = [i for i in items if i.score != 3]
+    rest = [i for i in items if i.score is not None and i.score != 3]
+    unscored = [i for i in items if i.score is None]
     by_topic: dict[str, list[DigestItem]] = {}
     for it in rest:
         by_topic.setdefault(_clean(it.topic) or "Other", []).append(it)
@@ -172,6 +173,11 @@ def _sections(d: Digest) -> list[_Section]:
     for t in order:
         grp = sorted(by_topic[t], key=lambda i: (-(i.score or 0),) + _newest_key(i))
         sections.append(_Section(t, [_item_view(i, show_source=True) for i in grp]))
+    if unscored:
+        # Claude could not enrich these (see the alert); they come after every scored item.
+        sections.append(_Section(
+            "Not yet summarized",
+            [_item_view(i, show_source=True) for i in sorted(unscored, key=_newest_key)]))
     return sections
 
 
@@ -182,6 +188,8 @@ def _alert_view(a: SourceAlert) -> dict[str, str]:
         headline = f"Could not fetch {name}"
     elif a.kind == "degraded":
         headline = f"{name} partly failed"
+    elif a.kind == "enrichment":
+        headline = name  # the detail says "Summaries unavailable for N items: …"
     else:
         headline = f"{name} has gone quiet"
     return {"kind": a.kind, "headline": headline, "detail": detail}

@@ -264,22 +264,22 @@ def meta(s: Store, key: str) -> str | None:
     return row["value"] if row else None
 
 
-def test_new_db_is_v2_with_deliveries_and_canon_version(store):
-    assert SCHEMA_VERSION == 2
-    assert meta(store, "schema_version") == "2"
+def test_new_db_is_v3_with_deliveries_and_canon_version(store):
+    assert SCHEMA_VERSION == 3
+    assert meta(store, "schema_version") == "3"
     assert meta(store, "canon_version") == str(CANON_VERSION)
     tables = {r[0] for r in store._conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert "deliveries" in tables
 
 
-def test_migrates_v1_db_to_v2(tmp_path):
+def test_migrates_v1_db_to_v3(tmp_path):
     path = tmp_path / "v1.db"
     conn = sqlite3.connect(path)
     conn.executescript(V1_SCHEMA)
     conn.close()
 
     with Store(path) as s:
-        assert meta(s, "schema_version") == "2"
+        assert meta(s, "schema_version") == "3"
         assert meta(s, "canon_version") == str(CANON_VERSION)
         # v1 items survive and are simply undelivered
         assert [i.url for i in s.undelivered_items("me", day(-1))] == ["https://example.com/old"]
@@ -287,7 +287,7 @@ def test_migrates_v1_db_to_v2(tmp_path):
         assert s.mark_delivered("me", r, ["https://example.com/old"], day(1)) == 1
         assert s.undelivered_items("me", day(-1)) == []
     with Store(path) as s:  # reopening a migrated DB is a no-op
-        assert meta(s, "schema_version") == "2"
+        assert meta(s, "schema_version") == "3"
         assert s.undelivered_items("me", day(-1)) == []
 
 
@@ -403,3 +403,95 @@ def test_source_health_can_ignore_dry_runs(store):
     assert h.last_new_item_at == day(0)
     assert store.silent_days("s1", day(10)) == 5
     assert store.silent_days("s1", day(10), include_dry_runs=False) == 10
+
+
+# ---------------------------------------------------------------- schema v3 / enrichment
+
+V2_EXTRA = """
+CREATE TABLE deliveries (profile_id TEXT NOT NULL, item_url TEXT NOT NULL REFERENCES items(url),
+    run_id INTEGER NOT NULL REFERENCES runs(id), delivered_at TEXT NOT NULL,
+    PRIMARY KEY (profile_id, item_url));
+CREATE INDEX idx_items_first_seen ON items(first_seen_at);
+INSERT INTO items(url, source_id, title, first_seen_at, first_seen_run_id)
+    VALUES ('https://example.com/delivered', 's1', 'Delivered', '2026-03-01T06:00:00.000000+00:00', 1);
+INSERT INTO deliveries VALUES ('me', 'https://example.com/delivered', 1, '2026-03-01T07:00:00.000000+00:00');
+UPDATE meta SET value = '2' WHERE key = 'schema_version';
+"""
+
+
+def test_migrates_v2_db_to_v3(tmp_path, caplog):
+    import logging
+
+    from digest.store import Enrichment, Score
+
+    path = tmp_path / "v2.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(V1_SCHEMA + V2_EXTRA)
+    conn.close()
+
+    with caplog.at_level(logging.INFO):
+        s = Store(path)
+    with s:
+        assert meta(s, "schema_version") == "3"
+        assert "from v2 to v3" in caplog.text
+        # the existing delivery survives and counts as shown
+        row = s._conn.execute("SELECT shown FROM deliveries WHERE item_url = 'https://example.com/delivered'").fetchone()
+        assert row["shown"] == 1
+        assert [i.url for i in s.undelivered_items("me", day(-1))] == ["https://example.com/old"]
+        # new tables work
+        s.save_enrichment(
+            [Enrichment("https://example.com/old", "D", "Other", "m", day(1))],
+            [Score("me", "https://example.com/old", 2, "R", "m", day(1))],
+        )
+        assert s.get_scores("me", ["https://example.com/old"])["https://example.com/old"].score == 2
+    with Store(path) as s:  # reopening is a no-op
+        assert meta(s, "schema_version") == "3"
+        assert s.get_enrichment(["https://example.com/old"])["https://example.com/old"].description == "D"
+
+
+def test_enrichment_and_scores_roundtrip_and_upsert(store):
+    from digest.store import Enrichment, Score
+
+    r = store.start_run(T0, dry_run=False)
+    store.add_items(r, [item(1), item(2), item(3)], T0)
+    u1, u2, u3 = (f"https://example.com/{n}" for n in (1, 2, 3))
+    store.save_enrichment(
+        [Enrichment(u1, "Desc 1", "AI agents", "haiku", day(1)), Enrichment(u2, "Desc 2", "Other", "haiku", day(1))],
+        [Score("me", u1, 3, "Big", "haiku", day(1)), Score("you", u1, 0, "Meh", "haiku", day(1))],
+    )
+    enr = store.get_enrichment([u1, u2, u3, u1])
+    assert set(enr) == {u1, u2}
+    assert enr[u1] == Enrichment(u1, "Desc 1", "AI agents", "haiku", day(1))
+    assert enr[u1].enriched_at.tzinfo is not None
+    assert store.get_scores("me", [u1, u2]) == {u1: Score("me", u1, 3, "Big", "haiku", day(1))}
+    assert store.get_scores("you", [u1])[u1].score == 0
+    assert store.get_enrichment([]) == {} and store.get_scores("me", []) == {}
+
+    # upsert replaces
+    store.save_enrichment([Enrichment(u1, "New", "Other", "sonnet", day(2))], [Score("me", u1, 1, "Less", "sonnet", day(2))])
+    assert store.get_enrichment([u1])[u1].description == "New"
+    assert store.get_scores("me", [u1])[u1].reason == "Less"
+
+
+def test_save_enrichment_is_atomic(store):
+    from digest.store import Enrichment, Score
+
+    r = store.start_run(T0, dry_run=False)
+    store.add_items(r, [item(1)], T0)
+    u1 = "https://example.com/1"
+    with pytest.raises(ValueError):
+        store.save_enrichment([Enrichment(u1, "D", "Other", "m", day(1))], [Score("me", u1, 5, "bad", "m", day(1))])
+    assert store.get_enrichment([u1]) == {}
+    with pytest.raises(sqlite3.IntegrityError):  # unknown item url (foreign key)
+        store.save_enrichment([], [Score("me", "https://example.com/nope", 1, "r", "m", day(1))])
+
+
+def test_mark_delivered_shown_flag(store):
+    r = store.start_run(T0, dry_run=False)
+    store.add_items(r, [item(1), item(2), item(3)], T0)
+    urls = [f"https://example.com/{n}" for n in (1, 2, 3)]
+    assert store.mark_delivered("me", r, urls, day(1), shown_urls=urls[:1]) == 3
+    rows = dict(store._conn.execute("SELECT item_url, shown FROM deliveries WHERE profile_id = 'me'").fetchall())
+    assert rows == {urls[0]: 1, urls[1]: 0, urls[2]: 0}
+    store.mark_delivered("you", r, urls[:1], day(1))  # default: shown
+    assert store._conn.execute("SELECT shown FROM deliveries WHERE profile_id = 'you'").fetchone()["shown"] == 1

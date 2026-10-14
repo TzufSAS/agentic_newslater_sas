@@ -1,4 +1,4 @@
-"""One digest run: fetch every source, store new items, compose what the reader hasn't seen, log."""
+"""One digest run: fetch every source, store new items, enrich them with Claude, compose, log."""
 from __future__ import annotations
 
 import json
@@ -7,12 +7,15 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
+from digest import enrich as enrich_mod
 from digest.compose import render, subject as make_subject
 from digest.models import Digest, DigestItem, SourceAlert
-from digest.sources.base import SourceConfig, run_fetcher
-from digest.store import Store
+from digest.registry import Profile
+from digest.sources.base import RawItem, SourceConfig, run_fetcher
+from digest.store import Enrichment, Score, Store
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +24,24 @@ ERROR_DETAIL_MAX = 200
 # Undelivered items older than this (by first_seen_at) are never shown, so a long outage
 # can't turn the next digest into a flood.
 DELIVERY_MAX_AGE = timedelta(days=7)
+# The digest shows at most this many items (score >= 1, best first). Items that don't fit
+# are marked delivered (shown = 0) and never carried over to the next day.
+MAX_SHOWN = 10
+ENRICHMENT_ALERT_ID = "claude"
+ENRICHMENT_ALERT_NAME = "Claude summaries"
+
+
+@dataclass
+class EnrichOptions:
+    """How (and whether) to run the Claude step. ``client=None`` means it is unavailable
+    (e.g. no API key): every pending item is treated as unenriched and ``unavailable_reason``
+    goes into the alert."""
+
+    profile: Profile
+    client: Any | None
+    model: str = enrich_mod.DEFAULT_MODEL
+    fallback_model: str | None = enrich_mod.DEFAULT_FALLBACK_MODEL
+    unavailable_reason: str = "Claude client not configured"
 
 
 @dataclass
@@ -55,6 +76,137 @@ def _since_for(source: SourceConfig, last_ok: datetime | None, now: datetime) ->
     return min(last_ok if last_ok is not None else lookback_start, lookback_start) - timedelta(days=1)
 
 
+def _newest_first_key(it: RawItem) -> tuple:
+    return (it.published_at is None, -(it.published_at.timestamp() if it.published_at else 0.0))
+
+
+@dataclass
+class _Selection:
+    items: list[DigestItem]  # what goes into the Digest (shown items + score-0 items, hidden by compose)
+    shown: list[str]  # urls shown in the digest
+    deliver: list[str]  # urls to mark delivered (scored: shown, score 0, beyond the cap)
+    n_scored_zero: int
+    n_beyond_cap: int
+    n_unenriched: int
+    n_unenriched_shown: int
+
+
+def _select(
+    pending: list[RawItem],
+    enrichment: dict[str, Enrichment],
+    scores: dict[str, Score],
+    names: dict[str, str],
+    cap: int = MAX_SHOWN,
+) -> _Selection:
+    """Pick what the digest shows: scored items (score >= 1) best first, ties newest first,
+    then unenriched items newest first, at most ``cap`` in total. Score-0 items are passed
+    along (compose hides them and counts them as skipped)."""
+
+    def digest_item(it: RawItem) -> DigestItem:
+        e, sc = enrichment.get(it.url), scores.get(it.url)
+        return DigestItem(
+            title=it.title,
+            url=it.url,
+            source_id=it.source_id,
+            source_name=names.get(it.source_id, it.source_id),
+            published_at=it.published_at,
+            author=it.author,
+            topic=e.topic if e else None,
+            score=sc.score if sc else None,
+            reason=sc.reason if sc else None,
+            description=e.description if e else None,
+        )
+
+    done = [it for it in pending if it.url in enrichment and it.url in scores]
+    done_urls = {it.url for it in done}
+    todo = sorted((it for it in pending if it.url not in done_urls), key=_newest_first_key)
+    zero = [it for it in done if scores[it.url].score == 0]
+    positive = sorted(
+        (it for it in done if scores[it.url].score > 0),
+        key=lambda it: (-scores[it.url].score, *_newest_first_key(it)),
+    )
+    shown_scored = positive[:cap]
+    beyond = positive[cap:]
+    shown_todo = todo[: max(0, cap - len(shown_scored))]
+    shown = shown_scored + shown_todo
+    return _Selection(
+        items=[digest_item(it) for it in shown + zero],
+        shown=[it.url for it in shown],
+        deliver=[it.url for it in shown_scored + zero + beyond],
+        n_scored_zero=len(zero),
+        n_beyond_cap=len(beyond),
+        n_unenriched=len(todo),
+        n_unenriched_shown=len(shown_todo),
+    )
+
+
+def _run_enrichment(
+    opts: EnrichOptions,
+    store: Store,
+    pending: list[RawItem],
+    profile_id: str,
+    names: dict[str, str],
+    now: datetime,
+) -> tuple[dict[str, Enrichment], dict[str, Score], dict]:
+    """Load stored enrichment/scores, send only the missing items to Claude, save the results.
+
+    Returns (enrichment by url, scores by url, stats). Never raises for Claude problems;
+    a store error while saving is logged and the results are still used for this digest.
+    """
+    urls = [it.url for it in pending]
+    enrichment = store.get_enrichment(urls)
+    scores = store.get_scores(profile_id, urls)
+    to_send = [it for it in pending if it.url not in enrichment or it.url not in scores]
+    stats: dict = {
+        "model": opts.model,
+        "fallback_model": opts.fallback_model,
+        "n_pending": len(pending),
+        "n_cached": len(pending) - len(to_send),
+        "n_sent": 0,
+        "n_enriched": 0,
+        "calls": [],
+        "models": [],
+        "request_ids": [],
+        "tokens": None,
+        "cost_usd": None,
+        "error": None,
+    }
+    if not to_send:
+        return enrichment, scores, stats
+    if opts.client is None:
+        stats["error"] = opts.unavailable_reason
+        return enrichment, scores, stats
+
+    result = enrich_mod.enrich(
+        to_send, opts.profile, client=opts.client, model=opts.model,
+        fallback_model=opts.fallback_model, source_names=names,
+    )
+    stats.update(
+        n_sent=len(to_send),
+        n_enriched=len(result.items),
+        calls=[c.as_dict() for c in result.calls],
+        models=result.models,
+        request_ids=result.request_ids,
+        tokens=result.tokens if result.calls else None,
+        cost_usd=result.cost_usd,
+        error=result.error,
+    )
+    new_enrichment = {
+        u: Enrichment(u, r.description, r.topic, r.model, now) for u, r in result.items.items()
+    }
+    new_scores = {
+        u: Score(profile_id, u, r.score, r.reason, r.model, now) for u, r in result.items.items()
+    }
+    try:
+        store.save_enrichment(new_enrichment.values(), new_scores.values())
+    except Exception as e:  # noqa: BLE001
+        logger.exception("saving enrichment failed; using it for this digest only")
+        stats["save_error"] = _truncate(f"{type(e).__name__}: {e}")
+    enrichment.update(new_enrichment)
+    scores.update(new_scores)
+    return enrichment, scores, stats
+
+
 def _write_log_line(path: Path, record: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as f:
@@ -72,13 +224,19 @@ def run_pipeline(
     dry_run: bool = True,
     log_path: str | Path | None = DEFAULT_LOG_PATH,
     source_names: dict[str, str] | None = None,
+    enrichment: EnrichOptions | None = None,
 ) -> RunReport:
     """Run the whole pipeline once. ``now`` must be tz-aware (UTC).
 
-    The digest holds every item not yet delivered to ``profile_id`` (first seen in the
-    last DELIVERY_MAX_AGE), not just the items inserted by this run, so items stored by a
-    run that crashed later are shown next time. ``source_names`` maps source ids to display
+    The digest is built from every item not yet delivered to ``profile_id`` (first seen in
+    the last DELIVERY_MAX_AGE), not just the items inserted by this run, so items stored by
+    a run that crashed later are shown next time. ``source_names`` maps source ids to display
     names for items of sources not in ``sources`` (e.g. with ``--only``).
+
+    With ``enrichment=None`` (``--no-enrich``) every pending item is shown, grouped by
+    source, and marked delivered. Otherwise items are enriched with Claude (only those not
+    enriched and scored before), at most MAX_SHOWN are shown, and items Claude could not
+    enrich stay undelivered so a later run enriches them.
     """
     out_dir = Path(out_dir)
     t_start = time.monotonic()
@@ -151,28 +309,43 @@ def run_pipeline(
     html_path = out_dir / f"{stem}.html"
     text_path = out_dir / f"{stem}.txt"
     subject = f"SAS digest · run {run_id} failed"
-    digest_items: list[DigestItem] = []
+    n_shown = 0
+    enrich_stats: dict | None = None
     error: str | None = None
     try:
         pending = store.undelivered_items(profile_id, now - DELIVERY_MAX_AGE)
-        # Only the fields below reach the digest. RawItem.snippet is untrusted and stays out.
-        digest_items = [
-            DigestItem(
-                title=it.title,
-                url=it.url,
-                source_id=it.source_id,
-                source_name=names.get(it.source_id, it.source_id),
-                published_at=it.published_at,
-                author=it.author,
+        # Only the fields of DigestItem reach the digest. RawItem.snippet is untrusted and
+        # goes only to the Claude call (JSON-encoded, see digest.enrich).
+        if enrichment is None:
+            sel = _select(pending, {}, {}, names, cap=len(pending))
+            deliver, shown_urls = [it.url for it in pending], None
+            enriched = False
+        else:
+            enr, scores, enrich_stats = _run_enrichment(enrichment, store, pending, profile_id, names, now)
+            sel = _select(pending, enr, scores, names)
+            deliver, shown_urls = sel.deliver, sel.shown
+            enriched = sel.n_unenriched == 0 and enrich_stats["error"] is None
+            enrich_stats.update(
+                n_shown=len(sel.shown),
+                n_scored_zero=sel.n_scored_zero,
+                n_beyond_cap=sel.n_beyond_cap,
+                n_unenriched=sel.n_unenriched,
+                n_unenriched_shown=sel.n_unenriched_shown,
             )
-            for it in pending
-        ]
+            if sel.n_unenriched:
+                why = enrich_stats["error"] or "no result from Claude"
+                alerts.append(SourceAlert(
+                    ENRICHMENT_ALERT_ID, ENRICHMENT_ALERT_NAME, "enrichment",
+                    _truncate(f"Summaries unavailable for {sel.n_unenriched} "
+                              f"item{'s' if sel.n_unenriched != 1 else ''}: {why}"),
+                ))
+        n_shown = len(sel.shown)
         digest = Digest(
             run_date=local_now.date(),
-            items=digest_items,
+            items=sel.items,
             alerts=alerts,
             sources_checked=len(sources),
-            enriched=False,
+            enriched=enriched,
         )
         subject = make_subject(digest)
         html, text = render(digest)
@@ -184,27 +357,29 @@ def run_pipeline(
         # Items count as delivered only once the digest exists. M4: move this to after a
         # successful SMTP send, so a failed send leaves them for the next run.
         delivered_at = now + timedelta(seconds=time.monotonic() - t_start)
-        store.mark_delivered(profile_id, run_id, [it.url for it in pending], delivered_at)
+        store.mark_delivered(profile_id, run_id, deliver, delivered_at, shown_urls=shown_urls)
     except Exception as e:  # noqa: BLE001
         logger.exception("building the digest failed; items stay undelivered for the next run")
         error = f"{type(e).__name__}: {e}"
-        digest_items = []
+        n_shown = 0
 
     if error is not None or (sources and n_failed == len(sources)):
         status = "failed"
-    elif n_failed:
-        status = "partial"
+    elif n_failed or (enrich_stats is not None and enrich_stats.get("n_unenriched")):
+        status = "partial"  # a source failed, or some items could not be enriched
     else:
         status = "ok"
 
     elapsed = time.monotonic() - t_start
     stats = {
         "sources": source_stats,
-        "items_new": len(digest_items),
+        "items_new": n_shown,
         "items_inserted": n_inserted,
         "alerts": [{"source_id": a.source_id, "kind": a.kind, "detail": a.detail} for a in alerts],
         "duration_s": round(elapsed, 3),
     }
+    if enrich_stats is not None:
+        stats["enrichment"] = enrich_stats
     if error is not None:
         stats["error"] = _truncate(error, 1000)
     finished_at = now + timedelta(seconds=elapsed)
@@ -224,14 +399,16 @@ def run_pipeline(
                 "stats": stats,
                 "html_path": str(html_path) if error is None else None,
                 "text_path": str(text_path) if error is None else None,
-                "tokens": None,  # filled in milestone 3
-                "cost_usd": None,  # filled in milestone 3
+                "tokens": enrich_stats["tokens"] if enrich_stats else None,
+                "cost_usd": enrich_stats["cost_usd"] if enrich_stats else None,
+                "models": enrich_stats["models"] if enrich_stats else [],
+                "request_ids": enrich_stats["request_ids"] if enrich_stats else [],
             },
         )
 
     logger.info(
         "run %d %s: %d item(s) in digest (%d newly stored), %d alert(s), %d/%d source(s) failed, %.1fs — %s",
-        run_id, status, len(digest_items), n_inserted, len(alerts), n_failed, len(sources), elapsed, subject,
+        run_id, status, n_shown, n_inserted, len(alerts), n_failed, len(sources), elapsed, subject,
     )
     return RunReport(
         run_id=run_id,
@@ -239,7 +416,7 @@ def run_pipeline(
         subject=subject,
         html_path=html_path,
         text_path=text_path,
-        items_new=len(digest_items),
+        items_new=n_shown,
         alerts=alerts,
         stats=stats,
         error=error,

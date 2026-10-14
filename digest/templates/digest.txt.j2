@@ -39,5 +39,5 @@ All is quiet across {{ sources_checked }} {{ "source" if sources_checked == 1 el
 
 {{ "-" * 72 }}
 {{ sources_checked }} {{ "source" if sources_checked == 1 else "sources" }} checked | {{ shown }} {{ "item" if shown == 1 else "items" }}
-{% if enriched %}Descriptions written by Claude{% else %}Not yet summarized (no Claude step yet){% endif %}
+{% if enriched %}Descriptions written by Claude{% elif scored %}Descriptions written by Claude where available{% else %}Not summarized by Claude{% endif %}
 

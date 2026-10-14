@@ -431,3 +431,173 @@ def test_degraded_source_end_to_end(tmp_path, store, monkeypatch):
     assert f"SAS Blogs partly failed</strong>: {detail}" in r.html_path.read_text()
     assert f"* SAS Blogs partly failed: {detail}" in " ".join(r.text_path.read_text().split())
     assert "1 source issue" in r.subject
+
+
+# ---------------------------------------------------------------- Claude enrichment
+
+from fake_claude import FakeClient, request_items, scored  # noqa: E402
+
+from digest.pipeline import MAX_SHOWN, EnrichOptions  # noqa: E402
+from digest.registry import Profile  # noqa: E402
+
+PROFILE = Profile(id="me", interests="AI agents on SAS Viya", topics=["AI agents", "ML & MLOps", "Other"])
+
+
+def opts(client) -> EnrichOptions:
+    return EnrichOptions(PROFILE, client, "claude-haiku-5-5", "claude-sonnet-5-5")
+
+
+def many(n: int, source_id: str = "s") -> FetchResult:
+    """n items; item k is published k hours after T0 (higher k = newer)."""
+    return FetchResult(source_id, [
+        RawItem(f"https://example.com/{source_id}/{k}", f"Item {k}", source_id, T0 + timedelta(hours=k))
+        for k in range(1, n + 1)
+    ], True)
+
+
+def num(it: dict) -> int:
+    return int(it["title"].split()[-1])
+
+
+def deliveries(store, profile="me") -> dict[str, int]:
+    rows = store._conn.execute("SELECT item_url, shown FROM deliveries WHERE profile_id = ?", (profile,))
+    return {r["item_url"].rsplit("/", 1)[-1]: r["shown"] for r in rows}
+
+
+def test_cap_ten_best_first_ties_newest_and_no_carry_over(tmp_path, store, scripted):
+    scripted["s"] = [many(15), FetchResult("s", [], True)]
+    # items 1-3 score 3, 4-12 score 2, 13-14 score 1, 15 score 0
+    score = lambda it: 3 if num(it) <= 3 else 2 if num(it) <= 12 else 1 if num(it) <= 14 else 0
+    client = FakeClient(scored(score))
+    r = go(tmp_path, [ssrc("s")], T0 + timedelta(days=1), store, enrichment=opts(client))
+    assert len(client.calls) == 1
+    assert r.items_new == MAX_SHOWN == 10
+    en = r.stats["enrichment"]
+    assert (en["n_shown"], en["n_scored_zero"], en["n_beyond_cap"], en["n_unenriched"]) == (10, 1, 4, 0)
+    html = r.html_path.read_text()
+    # shown: the three 3s, then the seven newest 2s (12..6); not 5, 4 (older 2s), 13, 14 (1s), 15 (0)
+    shown = {k for k in range(1, 16) if f">Item {k}<" in html}
+    assert shown == {1, 2, 3, 12, 11, 10, 9, 8, 7, 6}
+    assert "Top picks" in html and html.index(">Item 3<") < html.index(">Item 12<")
+    assert "Why it matters:</span> Why Item 3" in html and "About Item 3." in html
+    assert "Descriptions written by Claude" in html
+    assert "1 item was found, but" not in html  # items were shown, so no "nothing new" text
+    # everything was considered: shown ones shown=1, the rest shown=0; nothing carried over
+    d = deliveries(store)
+    assert len(d) == 15
+    assert {k for k, v in d.items() if v == 1} == {str(k) for k in shown}
+    r2 = go(tmp_path, [ssrc("s")], T0 + timedelta(days=2), store, enrichment=opts(FakeClient(scored(score))))
+    assert r2.items_new == 0 and "Nothing new today" in r2.html_path.read_text()
+
+
+def test_score_zero_hidden_and_nothing_new(tmp_path, store, scripted):
+    scripted["s"] = [many(2)]
+    r = go(tmp_path, [ssrc("s")], T0 + timedelta(days=1), store, enrichment=opts(FakeClient(scored(lambda it: 0))))
+    html = r.html_path.read_text()
+    assert r.items_new == 0 and "nothing new" in r.subject
+    assert "Item 1" not in html and "2 items were found, but none looked worth your time" in html
+    assert deliveries(store) == {"1": 0, "2": 0}
+    assert r.status == "ok"
+
+
+def test_already_enriched_items_are_not_resent(tmp_path, store, scripted, monkeypatch):
+    import digest.pipeline as pipeline
+
+    scripted["s"] = [many(3), FetchResult("s", [RawItem("https://example.com/s/9", "Item 9", "s", T0)], True)]
+    c1 = FakeClient(scored(lambda it: 2))
+    with monkeypatch.context() as m:  # enrichment is saved, then composing crashes
+        m.setattr(pipeline, "render", lambda d: 1 / 0)
+        assert go(tmp_path, [ssrc("s")], T0, store, enrichment=opts(c1)).status == "failed"
+    assert len(c1.calls) == 1
+    c2 = FakeClient(scored(lambda it: 3))
+    r = go(tmp_path, [ssrc("s")], T0 + timedelta(hours=1), store, enrichment=opts(c2))
+    assert [[i["title"] for i in request_items(c)] for c in c2.calls] == [["Item 9"]]  # only the new one
+    assert r.items_new == 4
+    assert r.stats["enrichment"]["n_cached"] == 3 and r.stats["enrichment"]["n_enriched"] == 1
+    assert "About Item 1." in r.html_path.read_text()
+
+
+def test_api_failure_still_writes_digest_and_items_get_enriched_next_run(tmp_path, store, scripted):
+    scripted["s"] = [many(12), FetchResult("s", [], True)]
+    bad = FakeClient(ConnectionError("network down"))
+    r1 = go(tmp_path, [ssrc("s")], T0 + timedelta(days=1), store, enrichment=opts(bad))
+    assert r1.error is None and r1.html_path.exists()
+    assert r1.status == "partial"
+    assert r1.items_new == 10  # unenriched items are still shown, capped
+    alert = [a for a in r1.alerts if a.kind == "enrichment"]
+    assert len(alert) == 1 and alert[0].source_id == "claude" and alert[0].source_name == "Claude summaries"
+    assert alert[0].detail.startswith("Summaries unavailable for 12 items: Claude API error")
+    html = r1.html_path.read_text()
+    assert "Claude summaries" in html and "network down" in html
+    assert "Not summarized by Claude" in html and "Why it matters" not in html
+    assert ">Item 12<" in html and ">Item 2<" not in html  # newest first
+    assert deliveries(store) == {}  # nothing delivered: tomorrow they get enriched
+
+    good = FakeClient(scored(lambda it: 2))
+    r2 = go(tmp_path, [ssrc("s")], T0 + timedelta(days=2), store, enrichment=opts(good))
+    assert len(request_items(good.calls[0])) == 12
+    assert r2.status == "ok" and r2.items_new == 10
+    assert not [a for a in r2.alerts if a.kind == "enrichment"]
+    assert "About Item 12." in r2.html_path.read_text()
+    assert len(deliveries(store)) == 12
+
+
+def test_partial_enrichment_unenriched_after_scored(tmp_path, store, scripted):
+    from fake_claude import text_resp
+
+    scripted["s"] = [many(3)]
+    def only_item_1(kwargs):  # items 2 and 3 are missing from the response
+        i1 = next(it["id"] for it in request_items(kwargs) if it["title"] == "Item 1")
+        return text_resp({"results": [
+            {"id": i1, "topic": "AI agents", "description": "D1", "score": 1, "reason": "R1"}]})
+
+    r = go(tmp_path, [ssrc("s")], T0 + timedelta(days=1), store, enrichment=opts(FakeClient(only_item_1)))
+    html = r.html_path.read_text()
+    assert r.items_new == 3
+    assert html.index(">Item 1<") < html.index("Not yet summarized") < html.index(">Item 3<") < html.index(">Item 2<")
+    assert "Descriptions written by Claude where available" in html
+    assert deliveries(store) == {"1": 1}
+    assert [a.detail for a in r.alerts if a.kind == "enrichment"] == [
+        "Summaries unavailable for 2 items: no valid result for 2 item(s)"]
+
+
+def test_missing_client_gives_alert_and_no_delivery(tmp_path, store, scripted):
+    scripted["s"] = [many(2)]
+    o = EnrichOptions(PROFILE, None, unavailable_reason="ANTHROPIC_API_KEY is not set")
+    r = go(tmp_path, [ssrc("s")], T0 + timedelta(days=1), store, enrichment=o)
+    assert r.items_new == 2 and r.status == "partial"
+    assert [a.detail for a in r.alerts] == ["Summaries unavailable for 2 items: ANTHROPIC_API_KEY is not set"]
+    assert deliveries(store) == {}
+    assert r.stats["enrichment"]["tokens"] is None and r.stats["enrichment"]["calls"] == []
+
+
+def test_stats_and_log_contain_tokens_cost_models_request_ids(tmp_path, store, scripted):
+    scripted["s"] = [many(2)]
+    r = go(tmp_path, [ssrc("s")], T0 + timedelta(days=1), store, enrichment=opts(FakeClient(scored(lambda it: 2))))
+    en = r.stats["enrichment"]
+    assert en["tokens"] == {"input": 1000, "output": 500, "cache_creation": 0, "cache_read": 0}
+    assert en["cost_usd"] == pytest.approx(0.00035)
+    assert en["models"] == ["claude-haiku-5-5"] and en["request_ids"] == ["req_test"]
+    assert en["calls"][0]["stop_reason"] == "end_turn" and en["calls"][0]["duration_s"] >= 0
+    rec = json.loads((tmp_path / "logs" / "runs.jsonl").read_text().splitlines()[-1])
+    assert rec["tokens"] == en["tokens"] and rec["cost_usd"] == pytest.approx(0.00035)
+    assert rec["models"] == ["claude-haiku-5-5"] and rec["request_ids"] == ["req_test"]
+    assert rec["stats"]["enrichment"]["n_shown"] == 2
+    stored = json.loads(store._conn.execute("SELECT stats_json FROM runs WHERE id = ?", (r.run_id,)).fetchone()[0])
+    assert stored["enrichment"]["cost_usd"] == pytest.approx(0.00035)
+
+
+def test_snippet_goes_to_claude_but_never_to_the_digest_or_log(tmp_path, store):
+    client = FakeClient(scored(lambda it: 2))
+    r = go(tmp_path, [src()], T0, store, enrichment=opts(client))
+    assert MARKER in client.calls[0]["messages"][0]["content"]
+    assert MARKER not in r.html_path.read_text() and MARKER not in r.text_path.read_text()
+    assert MARKER not in (tmp_path / "logs" / "runs.jsonl").read_text()
+
+
+def test_no_enrich_keeps_m2_behaviour(tmp_path, store, scripted):
+    scripted["s"] = [many(12)]
+    r = go(tmp_path, [ssrc("s")], T0 + timedelta(days=1), store)
+    assert r.items_new == 12  # no cap without Claude
+    assert "enrichment" not in r.stats
+    assert len(deliveries(store)) == 12 and set(deliveries(store).values()) == {1}

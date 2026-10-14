@@ -54,8 +54,8 @@ def test_m2_grouped_by_source_newest_first():
         assert pos(out, "New B") < pos(out, "Old B")
     assert "13 Oct" in html and "by Ann" in html
     assert "Why it matters" not in html
-    assert "Not yet summarized (no Claude step yet)" in html
-    assert "Not yet summarized (no Claude step yet)" in text
+    assert "Not summarized by Claude" in html
+    assert "Not summarized by Claude" in text
     assert "7 sources checked" in html
 
 

@@ -1,7 +1,9 @@
 """SQLite store: which items are new, what was delivered to whom, run history, source health.
 
 Items are user-agnostic and keyed on canonical URL; what a profile has already been
-shown lives in ``deliveries``. Datetimes are stored as
+shown lives in ``deliveries``. Claude's output is split the same way: ``item_enrichment``
+(description, topic) is user-agnostic, ``item_scores`` (score, reason) is per profile.
+Datetimes are stored as
 fixed-width ISO-8601 UTC strings (so they sort lexicographically) and are always
 returned tz-aware UTC. Naive datetimes are rejected with ValueError.
 """
@@ -21,7 +23,7 @@ from digest.urls import CANON_VERSION
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 RUN_STATUSES = frozenset({"ok", "partial", "failed"})
 
@@ -31,9 +33,7 @@ CREATE TABLE IF NOT EXISTS meta (
     value TEXT NOT NULL
 );
 
--- Future tables (NOT created yet): item_enrichment (Claude output per item),
--- item_scores (per profile_id scores per item).
--- Keep items user-agnostic; per-user data belongs in deliveries and those tables.
+-- Keep items user-agnostic; per-user data belongs in deliveries and item_scores.
 
 CREATE TABLE IF NOT EXISTS runs (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -86,6 +86,53 @@ CREATE TABLE IF NOT EXISTS deliveries (
 CREATE INDEX IF NOT EXISTS idx_items_first_seen ON items(first_seen_at);
 """
 
+# Added in schema v3 (Claude enrichment). Runs inside one transaction together with the
+# schema_version bump, so a crash halfway leaves the DB at v2 and the migration re-runs.
+_V3 = """
+ALTER TABLE deliveries ADD COLUMN shown INTEGER NOT NULL DEFAULT 1;
+
+CREATE TABLE IF NOT EXISTS item_enrichment (
+    item_url    TEXT PRIMARY KEY REFERENCES items(url),
+    description TEXT NOT NULL,
+    topic       TEXT NOT NULL,
+    model       TEXT NOT NULL,
+    enriched_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS item_scores (
+    profile_id TEXT NOT NULL,
+    item_url   TEXT NOT NULL REFERENCES items(url),
+    score      INTEGER NOT NULL CHECK (score IN (0, 1, 2, 3)),
+    reason     TEXT NOT NULL,
+    model      TEXT NOT NULL,
+    scored_at  TEXT NOT NULL,
+    PRIMARY KEY (profile_id, item_url)
+);
+"""
+
+
+@dataclass(frozen=True)
+class Enrichment:
+    """User-agnostic Claude output for one item."""
+
+    item_url: str
+    description: str
+    topic: str
+    model: str
+    enriched_at: datetime
+
+
+@dataclass(frozen=True)
+class Score:
+    """Claude's score of one item for one profile."""
+
+    profile_id: str
+    item_url: str
+    score: int  # 0..3
+    reason: str
+    model: str
+    scored_at: datetime
+
 
 @dataclass(frozen=True)
 class SourceHealth:
@@ -131,10 +178,10 @@ class Store:
         self._conn.executescript(_SCHEMA)
         row = self._conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
         if row is None:
+            # New DB: build v2, then apply the v3 step, so new and migrated DBs are identical.
             self._conn.executescript(_DELIVERIES)
-            self._conn.execute(
-                "INSERT INTO meta(key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),)
-            )
+            self._conn.execute("INSERT INTO meta(key, value) VALUES ('schema_version', '2')")
+            version = 2
         else:
             version = int(row["value"])
             if version > SCHEMA_VERSION:
@@ -146,6 +193,13 @@ class Store:
                 self._conn.executescript(_DELIVERIES)
                 self._conn.execute("UPDATE meta SET value = '2' WHERE key = 'schema_version'")
                 logger.info("migrated database schema from v%d to v2", version)
+        if version < 3:
+            # v2 -> v3: Claude enrichment tables + deliveries.shown (existing rows were shown).
+            self._conn.executescript(
+                "BEGIN;\n" + _V3 + "\nUPDATE meta SET value = '3' WHERE key = 'schema_version';\nCOMMIT;"
+            )
+            if row is not None:
+                logger.info("migrated database schema from v%d to v3", version)
         self._record_canon_version()
 
     def _record_canon_version(self) -> None:
@@ -280,23 +334,100 @@ class Store:
         return [self._row_to_item(r) for r in rows]
 
     def mark_delivered(
-        self, profile_id: str, run_id: int, urls: Iterable[str], delivered_at: datetime
+        self,
+        profile_id: str,
+        run_id: int,
+        urls: Iterable[str],
+        delivered_at: datetime,
+        shown_urls: Iterable[str] | None = None,
     ) -> int:
-        """Record that ``urls`` reached ``profile_id`` in ``run_id``; returns how many were new.
+        """Record that ``urls`` were handled for ``profile_id`` in ``run_id``; returns how many were new.
 
+        ``shown_urls`` (a subset of ``urls``) are the ones actually in the digest; the rest
+        were considered but not shown (score 0, or beyond the digest cap) and get
+        ``shown = 0``. With ``shown_urls=None`` every url counts as shown.
         Already-delivered urls keep their original delivery row.
         """
         at = _to_db(delivered_at, "delivered_at")
+        shown = None if shown_urls is None else set(shown_urls)
         n = 0
         with self._tx() as conn:
             for url in urls:
                 cur = conn.execute(
-                    "INSERT OR IGNORE INTO deliveries(profile_id, item_url, run_id, delivered_at) "
-                    "VALUES (?, ?, ?, ?)",
-                    (profile_id, url, run_id, at),
+                    "INSERT OR IGNORE INTO deliveries(profile_id, item_url, run_id, delivered_at, shown) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (profile_id, url, run_id, at, int(shown is None or url in shown)),
                 )
                 n += cur.rowcount
         return n
+
+    # -- enrichment ----------------------------------------------------------
+
+    def _select_in(self, sql: str, params_head: tuple, urls: list[str]) -> list[sqlite3.Row]:
+        """Run ``sql`` (which ends in ``IN ({})``) over ``urls`` in batches below SQLite's variable limit."""
+        rows: list[sqlite3.Row] = []
+        for i in range(0, len(urls), 500):
+            batch = urls[i : i + 500]
+            marks = ",".join("?" * len(batch))
+            rows.extend(self._conn.execute(sql.format(marks), (*params_head, *batch)).fetchall())
+        return rows
+
+    def get_enrichment(self, urls: Iterable[str]) -> dict[str, Enrichment]:
+        """Stored description/topic for those of ``urls`` that have one."""
+        rows = self._select_in(
+            "SELECT * FROM item_enrichment WHERE item_url IN ({})", (), list(dict.fromkeys(urls))
+        )
+        return {
+            r["item_url"]: Enrichment(
+                item_url=r["item_url"],
+                description=r["description"],
+                topic=r["topic"],
+                model=r["model"],
+                enriched_at=_from_db(r["enriched_at"]),
+            )
+            for r in rows
+        }
+
+    def get_scores(self, profile_id: str, urls: Iterable[str]) -> dict[str, Score]:
+        """Stored scores of ``profile_id`` for those of ``urls`` that have one."""
+        rows = self._select_in(
+            "SELECT * FROM item_scores WHERE profile_id = ? AND item_url IN ({})",
+            (profile_id,),
+            list(dict.fromkeys(urls)),
+        )
+        return {
+            r["item_url"]: Score(
+                profile_id=r["profile_id"],
+                item_url=r["item_url"],
+                score=int(r["score"]),
+                reason=r["reason"],
+                model=r["model"],
+                scored_at=_from_db(r["scored_at"]),
+            )
+            for r in rows
+        }
+
+    def save_enrichment(self, enrichments: Iterable[Enrichment], scores: Iterable[Score]) -> None:
+        """Upsert enrichment rows and score rows in one transaction (all or nothing)."""
+        with self._tx() as conn:
+            for e in enrichments:
+                conn.execute(
+                    "INSERT INTO item_enrichment(item_url, description, topic, model, enriched_at) "
+                    "VALUES (?, ?, ?, ?, ?) ON CONFLICT(item_url) DO UPDATE SET "
+                    "description = excluded.description, topic = excluded.topic, "
+                    "model = excluded.model, enriched_at = excluded.enriched_at",
+                    (e.item_url, e.description, e.topic, e.model, _to_db(e.enriched_at, "enriched_at")),
+                )
+            for s in scores:
+                if s.score not in (0, 1, 2, 3):
+                    raise ValueError(f"score must be 0..3, got {s.score!r}")
+                conn.execute(
+                    "INSERT INTO item_scores(profile_id, item_url, score, reason, model, scored_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(profile_id, item_url) DO UPDATE SET "
+                    "score = excluded.score, reason = excluded.reason, "
+                    "model = excluded.model, scored_at = excluded.scored_at",
+                    (s.profile_id, s.item_url, s.score, s.reason, s.model, _to_db(s.scored_at, "scored_at")),
+                )
 
     # -- sources -----------------------------------------------------------
 
