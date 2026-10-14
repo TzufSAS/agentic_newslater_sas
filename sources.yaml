@@ -1,0 +1,18 @@
+# Source registry. Each entry's `type` picks a fetcher (rss | scraper).
+# `lookback_days` is how far back to look on a first run; later runs look back to this
+# source's last successful fetch (plus one day of overlap). `silent_after_days` raises a "gone quiet" alert.
+defaults: {lookback_days: 1, silent_after_days: 14}
+
+sources:
+  # SAS Blogs: all topics, via the legacy scraper
+  - {id: sas-blogs, name: SAS Blogs, type: scraper, scraper: sas_blogs, url: "https://blogs.sas.com/content/"}
+  # Official SAS Software YouTube channel, via its Atom feed
+  - {id: yt-sassoftware, name: SAS Software (YouTube), type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCtOiaxdcY_6RsRUpBg_2LoQ"}
+
+  # --- disabled until later milestones ---
+  # SAS Communities library (legacy scraper)
+  - {id: sas-communities, name: SAS Communities Library, type: scraper, scraper: sas_communities, url: "https://communities.sas.com/t5/SAS-Communities-Library/tkb-p/library", enabled: false}
+  # SAS Users channel (@SASUsers)
+  - {id: yt-sasusers, name: SAS Users (YouTube), type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCWOfmTlbeesYiDJNflqsWQA", enabled: false}
+  # David Weik (@DavidWeik); posts rarely, so allow a longer silence
+  - {id: yt-davidweik, name: David Weik (YouTube), type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCnWSs3FDzdvJF8G4HuiteAw", silent_after_days: 45, enabled: false}

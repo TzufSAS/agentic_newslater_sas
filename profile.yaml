@@ -1,0 +1,37 @@
+# Per-user profile. `id` keys what was delivered to whom; `interests` is given to Claude to
+# score items; `topics` is the fixed vocabulary Claude must pick from (used to group the digest).
+id: tzuf
+name: Tzuf
+timezone: Asia/Jerusalem
+send_time: "07:30"
+interests: |
+  The reader is a SAS Viya platform administrator and data professional.
+
+  The reader is interested in the following topics:
+  1. **Interesting use cases / case studies** — real-world examples of how organizations use SAS products.
+  2. **New release updates** — announcements about new versions, features, or capabilities in SAS products
+     (especially SAS Viya 4, SAS Intelligent Decisioning, SAS Visual Analytics, SAS Model Manager).
+  3. **SAS Viya 4 integrations** — any integration between SAS Viya 4 and:
+     - Cloud providers (Azure, AWS, GCP)
+     - Open source tools and Python packages
+     - Third-party applications
+  4. **AI Agents** — EVERYTHING related to AI agents, autonomous agents, agentic workflows,
+     whether using SAS RAM (Remote Agent Manager) or any other framework. This is the HIGHEST priority topic.
+  5. **Machine Learning & Advanced Analytics** — new techniques, best practices, MLOps workflows in SAS.
+
+  Content that is NOT relevant:
+  - Generic marketing fluff with no technical substance
+  - Content focused solely on SAS 9.x (legacy) with no Viya relevance
+  - HR announcements, job postings, or purely organizational news
+  - Content about industries the reader doesn't work in, unless it demonstrates a transferable technique
+
+# Fixed topic vocabulary. Claude assigns exactly one per item; "Other" is the catch-all and
+# must stay last. Later this is also the unit readers subscribe to.
+topics:
+  - AI agents
+  - Viya releases & features
+  - Viya integrations
+  - Customer use cases
+  - ML & MLOps
+  - SAS programming
+  - Other

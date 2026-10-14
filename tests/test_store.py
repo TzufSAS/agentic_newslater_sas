@@ -1,0 +1,497 @@
+from datetime import UTC, datetime, timedelta, timezone
+
+import pytest
+
+from digest.sources.base import FetchResult, RawItem
+import sqlite3
+
+from digest.store import SCHEMA_VERSION, SourceHealth, Store, _from_db
+from digest.urls import CANON_VERSION
+
+T0 = datetime(2026, 3, 1, 6, 0, tzinfo=UTC)
+
+
+def day(n: int) -> datetime:
+    return T0 + timedelta(days=n)
+
+
+def item(n: int, source_id: str = "s1", published_at: datetime | None = None, **kw) -> RawItem:
+    return RawItem(
+        url=f"https://example.com/{n}", title=f"Title {n}", source_id=source_id,
+        published_at=published_at, **kw,
+    )
+
+
+def ok_result(source_id: str, items: list[RawItem]) -> FetchResult:
+    return FetchResult(source_id=source_id, items=items, ok=True, duration_s=0.5)
+
+
+def fail_result(source_id: str, error: str = "boom") -> FetchResult:
+    return FetchResult(source_id=source_id, items=[], ok=False, error=error, duration_s=0.1)
+
+
+@pytest.fixture
+def store():
+    with Store(":memory:") as s:
+        yield s
+
+
+def test_schema_created_with_version_and_parent_dir(tmp_path):
+    path = tmp_path / "nested" / "dir" / "digest.db"
+    with Store(path) as s:
+        row = s._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+        assert row["value"] == str(SCHEMA_VERSION)
+        assert s._conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    assert path.exists()
+
+
+def test_dedupe_across_runs(store):
+    items = [item(1), item(2), item(3)]
+    r1 = store.start_run(day(0), dry_run=False)
+    assert store.add_items(r1, items, day(0)) == items
+    r2 = store.start_run(day(1), dry_run=False)
+    assert store.add_items(r2, items, day(1)) == []
+    assert store.items_for_run(r2) == []
+    assert len(store.items_for_run(r1)) == 3
+
+
+def test_dedupe_within_batch_first_wins_and_order_kept(store):
+    a, b, c = item(1), item(2), item(3)
+    dup_b = RawItem(url=b.url, title="OTHER TITLE", source_id="s2", published_at=None)
+    r = store.start_run(day(0), dry_run=False)
+    new = store.add_items(r, [c, b, a, dup_b], day(0))
+    assert new == [c, b, a]
+    stored = {i.url: i for i in store.items_for_run(r)}
+    assert len(stored) == 3
+    assert stored[b.url].title == b.title
+
+
+def test_existing_rows_never_modified(store):
+    r1 = store.start_run(day(0), dry_run=False)
+    store.add_items(r1, [item(1)], day(0))
+    r2 = store.start_run(day(1), dry_run=False)
+    changed = RawItem(url=item(1).url, title="changed", source_id="s9", published_at=None)
+    assert store.add_items(r2, [changed], day(1)) == []
+    (stored,) = store.items_for_run(r1)
+    assert stored.title == "Title 1" and stored.source_id == "s1"
+
+
+def test_reopen_keeps_data(tmp_path):
+    path = tmp_path / "digest.db"
+    with Store(path) as s:
+        r1 = s.start_run(day(0), dry_run=False)
+        s.add_items(r1, [item(1), item(2)], day(0))
+        s.record_source_run(r1, ok_result("s1", [item(1), item(2)]), 2, day(0))
+        s.finish_run(r1, day(0), "ok", {"n": 2})
+    with Store(path) as s:
+        r2 = s.start_run(day(1), dry_run=False)
+        assert r2 > r1
+        assert s.add_items(r2, [item(1), item(2), item(3)], day(1)) == [item(3)]
+        assert s.source_health("s1").last_ok_at == day(0)
+
+
+def test_finish_run_validation_and_stats_json(store):
+    r = store.start_run(day(0), dry_run=True)
+    with pytest.raises(ValueError):
+        store.finish_run(r, day(0), "weird", {})
+    with pytest.raises(ValueError):
+        store.finish_run(999, day(0), "ok", {})
+    store.finish_run(r, day(0), "ok", {"new": 3, "by_source": {"s1": 3}})
+    row = store._conn.execute("SELECT stats_json, dry_run FROM runs WHERE id=?", (r,)).fetchone()
+    assert row["dry_run"] == 1
+    assert '"new": 3' in row["stats_json"]
+
+
+def test_source_health_unknown_source(store):
+    h = store.source_health("nope")
+    assert h == SourceHealth("nope", None, None, None, 0, None, None)
+
+
+def test_source_health_failures_counted_after_last_ok(store):
+    r = store.start_run(day(0), dry_run=False)
+    # fail, fail, ok, fail, fail, fail
+    seq = [False, False, True, False, False, False]
+    for n, ok in enumerate(seq):
+        res = ok_result("s1", []) if ok else fail_result("s1", f"err{n}")
+        store.record_source_run(r, res, 0, day(n))
+    h = store.source_health("s1")
+    assert h.consecutive_failures == 3
+    assert h.last_error == "err5"
+    assert h.last_ok_at == day(2)
+    assert h.last_attempt_at == day(5)
+    assert h.first_attempt_at == day(0)
+
+
+def test_source_health_error_cleared_after_success(store):
+    r = store.start_run(day(0), dry_run=False)
+    store.record_source_run(r, fail_result("s1"), 0, day(0))
+    assert store.source_health("s1").last_error == "boom"
+    store.record_source_run(r, ok_result("s1", []), 0, day(1))
+    h = store.source_health("s1")
+    assert h.last_error is None
+    assert h.consecutive_failures == 0
+
+
+def test_source_health_never_ok(store):
+    r = store.start_run(day(0), dry_run=False)
+    store.record_source_run(r, fail_result("s1"), 0, day(0))
+    store.record_source_run(r, fail_result("s1"), 0, day(1))
+    h = store.source_health("s1")
+    assert h.consecutive_failures == 2
+    assert h.last_ok_at is None
+
+
+def test_source_health_is_per_source(store):
+    r = store.start_run(day(0), dry_run=False)
+    store.record_source_run(r, fail_result("s1"), 0, day(0))
+    store.record_source_run(r, ok_result("s2", []), 0, day(0))
+    assert store.source_health("s1").consecutive_failures == 1
+    assert store.source_health("s2").consecutive_failures == 0
+
+
+def test_source_health_last_new_item_at(store):
+    r1 = store.start_run(day(0), dry_run=False)
+    store.add_items(r1, [item(1)], day(0))
+    r2 = store.start_run(day(3), dry_run=False)
+    store.add_items(r2, [item(2), item(3, source_id="s2")], day(3))
+    assert store.source_health("s1").last_new_item_at == day(3)
+    assert store.source_health("s2").last_new_item_at == day(3)
+
+
+def test_silent_days(store):
+    r1 = store.start_run(day(0), dry_run=False)
+    # with items: last new item on day 0
+    store.add_items(r1, [item(1)], day(0))
+    store.record_source_run(r1, ok_result("s1", [item(1)]), 1, day(0))
+    assert store.silent_days("s1", day(0)) == 0
+    assert store.silent_days("s1", day(0) + timedelta(hours=23)) == 0
+    assert store.silent_days("s1", day(10) + timedelta(hours=5)) == 10
+
+    # never produced an item: counted from first attempt
+    store.record_source_run(r1, ok_result("empty", []), 0, day(2))
+    store.record_source_run(r1, fail_result("empty"), 0, day(5))
+    assert store.silent_days("empty", day(9)) == 7
+
+    # never attempted
+    assert store.silent_days("ghost", day(9)) is None
+
+
+def test_items_for_run_ordering_and_roundtrip(store):
+    pub_new = datetime(2026, 2, 28, 12, 0, tzinfo=UTC)
+    pub_old = datetime(2026, 2, 20, 8, 30, tzinfo=UTC)
+    r = store.start_run(day(0), dry_run=False)
+    a = item(1, published_at=None, author="Ann", snippet="snip", tags=("ai", "ml"))
+    b = item(2, published_at=pub_old)
+    c = item(3, published_at=pub_new)
+    d = item(4, published_at=None)
+    store.add_items(r, [a, b, c, d], day(0))
+    out = store.items_for_run(r)
+    assert [i.url for i in out] == [c.url, b.url, a.url, d.url]
+    assert out[2] == a  # author, snippet, tags tuple survive
+    assert isinstance(out[2].tags, tuple)
+
+
+def test_datetimes_round_trip_tz_aware_utc(store):
+    plus3 = timezone(timedelta(hours=3))
+    local = datetime(2026, 3, 1, 9, 0, tzinfo=plus3)  # == 06:00 UTC
+    r = store.start_run(local, dry_run=False)
+    store.finish_run(r, local, "ok", {})
+    row = store._conn.execute("SELECT started_at FROM runs WHERE id = ?", (r,)).fetchone()
+    got = _from_db(row["started_at"])
+    assert got == T0
+    assert got.tzinfo is not None and got.utcoffset() == timedelta(0)
+
+    pub = datetime(2026, 2, 1, 10, 0, tzinfo=plus3)
+    store.add_items(r, [item(1, published_at=pub)], local)
+    (stored,) = store.items_for_run(r)
+    assert stored.published_at == pub
+    assert stored.published_at.utcoffset() == timedelta(0)
+
+    store.record_source_run(r, ok_result("s1", []), 0, local)
+    h = store.source_health("s1")
+    assert h.last_attempt_at == T0 and h.last_attempt_at.utcoffset() == timedelta(0)
+
+
+def test_naive_datetimes_rejected(store):
+    naive = datetime(2026, 3, 1, 6, 0)
+    with pytest.raises(ValueError):
+        store.start_run(naive, dry_run=False)
+    r = store.start_run(T0, dry_run=False)
+    with pytest.raises(ValueError):
+        store.finish_run(r, naive, "ok", {})
+    with pytest.raises(ValueError):
+        store.add_items(r, [item(1)], naive)
+    with pytest.raises(ValueError):
+        store.record_source_run(r, ok_result("s1", []), 0, naive)
+    with pytest.raises(ValueError):
+        store.silent_days("s1", naive)
+    # nothing was written by the rejected add_items
+    assert store.items_for_run(r) == []
+
+
+def test_add_items_atomic_on_unknown_run(store):
+    import sqlite3
+
+    with pytest.raises(sqlite3.IntegrityError):
+        store.add_items(12345, [item(1)], T0)
+    r = store.start_run(T0, dry_run=False)
+    assert store.add_items(r, [item(1)], T0) == [item(1)]
+
+
+# ---------------------------------------------------------------- schema v2 / meta
+
+
+V1_SCHEMA = """
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE runs (id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, finished_at TEXT,
+    status TEXT, dry_run INTEGER NOT NULL DEFAULT 0, stats_json TEXT);
+CREATE TABLE items (url TEXT PRIMARY KEY, source_id TEXT NOT NULL, title TEXT NOT NULL,
+    author TEXT NOT NULL DEFAULT '', published_at TEXT, snippet TEXT NOT NULL DEFAULT '',
+    tags_json TEXT NOT NULL DEFAULT '[]', first_seen_at TEXT NOT NULL,
+    first_seen_run_id INTEGER NOT NULL REFERENCES runs(id));
+CREATE TABLE source_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL REFERENCES runs(id),
+    source_id TEXT NOT NULL, fetched_at TEXT NOT NULL, ok INTEGER NOT NULL, error TEXT,
+    item_count INTEGER NOT NULL DEFAULT 0, new_count INTEGER NOT NULL DEFAULT 0, duration_s REAL NOT NULL DEFAULT 0);
+INSERT INTO meta VALUES ('schema_version', '1');
+INSERT INTO runs(started_at, dry_run) VALUES ('2026-03-01T06:00:00.000000+00:00', 1);
+INSERT INTO items(url, source_id, title, first_seen_at, first_seen_run_id)
+    VALUES ('https://example.com/old', 's1', 'Old', '2026-03-01T06:00:00.000000+00:00', 1);
+"""
+
+
+def meta(s: Store, key: str) -> str | None:
+    row = s._conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+    return row["value"] if row else None
+
+
+def test_new_db_is_v4_with_deliveries_and_canon_version(store):
+    assert SCHEMA_VERSION == 4
+    assert meta(store, "schema_version") == "4"
+    assert meta(store, "canon_version") == str(CANON_VERSION)
+    tables = {r[0] for r in store._conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert "deliveries" in tables
+
+
+def test_migrates_v1_db_to_v4(tmp_path):
+    path = tmp_path / "v1.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(V1_SCHEMA)
+    conn.close()
+
+    with Store(path) as s:
+        assert meta(s, "schema_version") == "4"
+        assert meta(s, "canon_version") == str(CANON_VERSION)
+        # v1 items survive and are simply undelivered
+        assert [i.url for i in s.undelivered_items("me", day(-1))] == ["https://example.com/old"]
+        r = s.start_run(day(1), dry_run=True)
+        assert s.mark_delivered("me", r, ["https://example.com/old"], day(1)) == 1
+        assert s.undelivered_items("me", day(-1)) == []
+    with Store(path) as s:  # reopening a migrated DB is a no-op
+        assert meta(s, "schema_version") == "4"
+        assert s.undelivered_items("me", day(-1)) == []
+
+
+def test_newer_schema_rejected(tmp_path):
+    path = tmp_path / "future.db"
+    with Store(path) as s:
+        s._conn.execute("UPDATE meta SET value = '99' WHERE key = 'schema_version'")
+    with pytest.raises(RuntimeError, match="newer"):
+        Store(path)
+
+
+def test_canon_version_mismatch_is_kept_and_logged(tmp_path, caplog):
+    path = tmp_path / "c.db"
+    with Store(path) as s:
+        s._conn.execute("UPDATE meta SET value = '0' WHERE key = 'canon_version'")
+    with caplog.at_level("WARNING", logger="digest.store"), Store(path) as s:
+        assert meta(s, "canon_version") == "0"
+    assert "re-keying" in caplog.text
+
+
+# ---------------------------------------------------------------- deliveries
+
+
+def test_undelivered_items_order_window_and_profiles(store):
+    r1 = store.start_run(day(0), dry_run=False)
+    store.add_items(r1, [item(1, published_at=day(-5))], day(0))
+    r2 = store.start_run(day(3), dry_run=False)
+    store.add_items(
+        r2, [item(2, published_at=None), item(3, published_at=day(2)), item(4, published_at=day(-1))], day(3)
+    )
+    # newest published first, undated last
+    assert [i.url for i in store.undelivered_items("me", day(0))] == [
+        item(3).url, item(4).url, item(1).url, item(2).url
+    ]
+    # first_seen_at window: item 1 (seen day 0) is out
+    assert [i.url for i in store.undelivered_items("me", day(1))] == [item(3).url, item(4).url, item(2).url]
+
+    assert store.mark_delivered("me", r2, [item(3).url, item(1).url], day(3)) == 2
+    assert [i.url for i in store.undelivered_items("me", day(0))] == [item(4).url, item(2).url]
+    # another profile is unaffected
+    assert len(store.undelivered_items("you", day(0))) == 4
+
+
+def test_mark_delivered_is_idempotent_and_keeps_first_delivery(store):
+    r1 = store.start_run(day(0), dry_run=False)
+    store.add_items(r1, [item(1)], day(0))
+    assert store.mark_delivered("me", r1, [item(1).url], day(0)) == 1
+    r2 = store.start_run(day(1), dry_run=False)
+    assert store.mark_delivered("me", r2, [item(1).url], day(1)) == 0
+    row = store._conn.execute("SELECT run_id, delivered_at FROM deliveries").fetchone()
+    assert row["run_id"] == r1 and _from_db(row["delivered_at"]) == day(0)
+
+
+def test_mark_delivered_unknown_url_rolls_back(store):
+    r = store.start_run(day(0), dry_run=False)
+    store.add_items(r, [item(1)], day(0))
+    with pytest.raises(sqlite3.IntegrityError):
+        store.mark_delivered("me", r, [item(1).url, "https://example.com/never-stored"], day(0))
+    assert len(store.undelivered_items("me", day(0))) == 1
+    with pytest.raises(ValueError):
+        store.mark_delivered("me", r, [item(1).url], datetime(2026, 3, 1))
+
+
+# ---------------------------------------------------------------- record_fetch
+
+
+def test_record_fetch_stores_items_and_source_run(store):
+    r = store.start_run(day(0), dry_run=False)
+    store.add_items(r, [item(1)], day(0))
+    new = store.record_fetch(r, ok_result("s1", [item(1), item(2)]), day(0))
+    assert new == [item(2)]
+    row = store._conn.execute("SELECT item_count, new_count, ok FROM source_runs").fetchone()
+    assert (row["item_count"], row["new_count"], row["ok"]) == (2, 1, 1)
+    assert store.source_health("s1").last_ok_at == day(0)
+
+
+def test_record_fetch_rolls_back_items_when_source_run_insert_fails(store, monkeypatch):
+    r = store.start_run(day(0), dry_run=False)
+
+    def broken(conn, *a, **kw):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(Store, "_insert_source_run", staticmethod(broken))
+    with pytest.raises(sqlite3.OperationalError):
+        store.record_fetch(r, ok_result("s1", [item(1), item(2)]), day(0))
+    assert store.items_for_run(r) == []
+    monkeypatch.undo()
+    assert store.record_fetch(r, ok_result("s1", [item(1), item(2)]), day(0)) == [item(1), item(2)]
+
+
+def test_record_fetch_rolls_back_on_unknown_run(store):
+    with pytest.raises(sqlite3.IntegrityError):
+        store.record_fetch(4242, ok_result("s1", [item(1)]), day(0))
+    assert store._conn.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 0
+    assert store._conn.execute("SELECT COUNT(*) FROM source_runs").fetchone()[0] == 0
+
+
+# ---------------------------------------------------------------- dry runs
+
+
+def test_source_health_can_ignore_dry_runs(store):
+    real = store.start_run(day(0), dry_run=False)
+    store.record_fetch(real, ok_result("s1", [item(1)]), day(0))
+    dry = store.start_run(day(5), dry_run=True)
+    store.record_fetch(dry, ok_result("s1", [item(2)]), day(5))
+    store.record_fetch(dry, fail_result("s1"), day(6))
+
+    assert store.source_health("s1").last_ok_at == day(5)
+    assert store.source_health("s1").last_error == "boom"
+    h = store.source_health("s1", include_dry_runs=False)
+    assert h.last_ok_at == day(0) and h.last_attempt_at == day(0)
+    assert h.last_error is None and h.consecutive_failures == 0
+    assert h.last_new_item_at == day(0)
+    assert store.silent_days("s1", day(10)) == 5
+    assert store.silent_days("s1", day(10), include_dry_runs=False) == 10
+
+
+# ---------------------------------------------------------------- schema v3 / enrichment
+
+V2_EXTRA = """
+CREATE TABLE deliveries (profile_id TEXT NOT NULL, item_url TEXT NOT NULL REFERENCES items(url),
+    run_id INTEGER NOT NULL REFERENCES runs(id), delivered_at TEXT NOT NULL,
+    PRIMARY KEY (profile_id, item_url));
+CREATE INDEX idx_items_first_seen ON items(first_seen_at);
+INSERT INTO items(url, source_id, title, first_seen_at, first_seen_run_id)
+    VALUES ('https://example.com/delivered', 's1', 'Delivered', '2026-03-01T06:00:00.000000+00:00', 1);
+INSERT INTO deliveries VALUES ('me', 'https://example.com/delivered', 1, '2026-03-01T07:00:00.000000+00:00');
+UPDATE meta SET value = '2' WHERE key = 'schema_version';
+"""
+
+
+def test_migrates_v2_db_to_v4(tmp_path, caplog):
+    import logging
+
+    from digest.store import Enrichment, Score
+
+    path = tmp_path / "v2.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(V1_SCHEMA + V2_EXTRA)
+    conn.close()
+
+    with caplog.at_level(logging.INFO):
+        s = Store(path)
+    with s:
+        assert meta(s, "schema_version") == "4"
+        assert "from v2 to v3" in caplog.text
+        # the existing delivery survives and counts as shown
+        row = s._conn.execute("SELECT shown FROM deliveries WHERE item_url = 'https://example.com/delivered'").fetchone()
+        assert row["shown"] == 1
+        assert [i.url for i in s.undelivered_items("me", day(-1))] == ["https://example.com/old"]
+        # new tables work
+        s.save_enrichment(
+            [Enrichment("https://example.com/old", "D", "Other", "m", day(1))],
+            [Score("me", "https://example.com/old", 2, "R", "m", day(1))],
+        )
+        assert s.get_scores("me", ["https://example.com/old"])["https://example.com/old"].score == 2
+    with Store(path) as s:  # reopening is a no-op
+        assert meta(s, "schema_version") == "4"
+        assert s.get_enrichment(["https://example.com/old"])["https://example.com/old"].description == "D"
+
+
+def test_enrichment_and_scores_roundtrip_and_upsert(store):
+    from digest.store import Enrichment, Score
+
+    r = store.start_run(T0, dry_run=False)
+    store.add_items(r, [item(1), item(2), item(3)], T0)
+    u1, u2, u3 = (f"https://example.com/{n}" for n in (1, 2, 3))
+    store.save_enrichment(
+        [Enrichment(u1, "Desc 1", "AI agents", "haiku", day(1)), Enrichment(u2, "Desc 2", "Other", "haiku", day(1))],
+        [Score("me", u1, 3, "Big", "haiku", day(1)), Score("you", u1, 0, "Meh", "haiku", day(1))],
+    )
+    enr = store.get_enrichment([u1, u2, u3, u1])
+    assert set(enr) == {u1, u2}
+    assert enr[u1] == Enrichment(u1, "Desc 1", "AI agents", "haiku", day(1))
+    assert enr[u1].enriched_at.tzinfo is not None
+    assert store.get_scores("me", [u1, u2]) == {u1: Score("me", u1, 3, "Big", "haiku", day(1))}
+    assert store.get_scores("you", [u1])[u1].score == 0
+    assert store.get_enrichment([]) == {} and store.get_scores("me", []) == {}
+
+    # upsert replaces
+    store.save_enrichment([Enrichment(u1, "New", "Other", "sonnet", day(2))], [Score("me", u1, 1, "Less", "sonnet", day(2))])
+    assert store.get_enrichment([u1])[u1].description == "New"
+    assert store.get_scores("me", [u1])[u1].reason == "Less"
+
+
+def test_save_enrichment_is_atomic(store):
+    from digest.store import Enrichment, Score
+
+    r = store.start_run(T0, dry_run=False)
+    store.add_items(r, [item(1)], T0)
+    u1 = "https://example.com/1"
+    with pytest.raises(ValueError):
+        store.save_enrichment([Enrichment(u1, "D", "Other", "m", day(1))], [Score("me", u1, 5, "bad", "m", day(1))])
+    assert store.get_enrichment([u1]) == {}
+    with pytest.raises(sqlite3.IntegrityError):  # unknown item url (foreign key)
+        store.save_enrichment([], [Score("me", "https://example.com/nope", 1, "r", "m", day(1))])
+
+
+def test_mark_delivered_shown_flag(store):
+    r = store.start_run(T0, dry_run=False)
+    store.add_items(r, [item(1), item(2), item(3)], T0)
+    urls = [f"https://example.com/{n}" for n in (1, 2, 3)]
+    assert store.mark_delivered("me", r, urls, day(1), shown_urls=urls[:1]) == 3
+    rows = dict(store._conn.execute("SELECT item_url, shown FROM deliveries WHERE profile_id = 'me'").fetchall())
+    assert rows == {urls[0]: 1, urls[1]: 0, urls[2]: 0}
+    store.mark_delivered("you", r, urls[:1], day(1))  # default: shown
+    assert store._conn.execute("SELECT shown FROM deliveries WHERE profile_id = 'you'").fetchone()["shown"] == 1

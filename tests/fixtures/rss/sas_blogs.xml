@@ -1,0 +1,249 @@
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"
+	xmlns:content="http://purl.org/rss/1.0/modules/content/"
+	xmlns:wfw="http://wellformedweb.org/CommentAPI/"
+	xmlns:dc="http://purl.org/dc/elements/1.1/"
+	xmlns:atom="http://www.w3.org/2005/Atom"
+	xmlns:sy="http://purl.org/rss/1.0/modules/syndication/"
+	xmlns:slash="http://purl.org/rss/1.0/modules/slash/"
+	>
+
+<channel>
+	<title>SAS Blogs</title>
+	<atom:link href="https://blogs.sas.com/content/feed/" rel="self" type="application/rss+xml" />
+	<link>https://blogs.sas.com/content/</link>
+	<description>Connecting you to people, products &#38; ideas from SAS</description>
+	<lastBuildDate>Tue, 13 Oct 2026 19:26:09 +0000</lastBuildDate>
+	<language>en-US</language>
+	<sy:updatePeriod>
+	hourly	</sy:updatePeriod>
+	<sy:updateFrequency>
+	1	</sy:updateFrequency>
+	<generator>https://wordpress.org/?v=6.6</generator>
+	<item>
+		<title>AI explainability is a bottom-line issue</title>
+		<link>https://blogs.sas.com/content/sascom/2026/10/13/ai-explainability-is-a-bottom-line-issue/</link>
+		
+		<dc:creator><![CDATA[Reggie Townsend]]></dc:creator>
+		<pubDate>Tue, 13 Oct 2026 12:43:26 +0000</pubDate>
+				<category><![CDATA[Data Culture and Literacy]]></category>
+		<category><![CDATA[agentic AI]]></category>
+		<category><![CDATA[data ethics stories]]></category>
+		<category><![CDATA[explainability]]></category>
+		<category><![CDATA[IDC study]]></category>
+		<category><![CDATA[responsible innovation]]></category>
+		<category><![CDATA[SAS executives]]></category>
+		<category><![CDATA[Trustworthy AI]]></category>
+		<guid isPermaLink="false">http://2.79965</guid>
+
+					<description><![CDATA[<p>For years, the AI conversation has focused on what systems can automate, predict, and now, generate. As organizations increase their investments in AI, many are finding that the business value increasingly depends on whether people understand the reasoning behind automation, predictions and generation well enough to trust it. In early [...]</p>
+<p>The post <a rel="nofollow" href="https://blogs.sas.com/content/sascom/2026/10/13/ai-explainability-is-a-bottom-line-issue/">AI explainability is a bottom-line issue</a> appeared first on <a rel="nofollow" href="https://blogs.sas.com/content">SAS Blogs</a>.</p>
+]]></description>
+		
+		
+		
+			<enclosure url="https://blogs.sas.com/content/sascom/files/2026/10/SA27VB-600x600.jpg" />
+	</item>
+		<item>
+		<title>Building a healthcare digital twin for operations and AI innovation</title>
+		<link>https://blogs.sas.com/content/subconsciousmusings/2026/10/12/building-a-healthcare-digital-twin-for-operations-and-ai-innovation/</link>
+		
+		<dc:creator><![CDATA[Bahar Biller]]></dc:creator>
+		<pubDate>Mon, 12 Oct 2026 13:00:50 +0000</pubDate>
+				<category><![CDATA[Uncategorized]]></category>
+		<category><![CDATA[Applied AI Modeling]]></category>
+		<category><![CDATA[computer vision]]></category>
+		<category><![CDATA[data science]]></category>
+		<category><![CDATA[digital twin]]></category>
+		<category><![CDATA[digital twins]]></category>
+		<category><![CDATA[SAS Model]]></category>
+		<category><![CDATA[SAS Models]]></category>
+		<category><![CDATA[Simulation]]></category>
+		<category><![CDATA[synthetic data]]></category>
+		<category><![CDATA[Unreal Engine]]></category>
+		<guid isPermaLink="false">http://32.22545</guid>
+
+					<description><![CDATA[<p>We demonstrate how a digital twin built with Unreal Engine can support both operational decision-making and AI model development.</p>
+<p>The post <a rel="nofollow" href="https://blogs.sas.com/content/subconsciousmusings/2026/10/12/building-a-healthcare-digital-twin-for-operations-and-ai-innovation/">Building a healthcare digital twin for operations and AI innovation</a> appeared first on <a rel="nofollow" href="https://blogs.sas.com/content">SAS Blogs</a>.</p>
+]]></description>
+		
+		
+		
+			<enclosure url="https://blogs.sas.com/content/subconsciousmusings/files/2026/09/Healthcare_Digital_Twin_under_1MB-150x150.jpg" />
+	</item>
+		<item>
+		<title>The real test of digital sovereignty: Can government organizations change course?</title>
+		<link>https://blogs.sas.com/content/sascom/2026/10/12/the-real-test-of-digital-sovereignty-can-government-organizations-change-course/</link>
+		
+		<dc:creator><![CDATA[John Balla]]></dc:creator>
+		<pubDate>Mon, 12 Oct 2026 11:00:54 +0000</pubDate>
+				<category><![CDATA[Innovation]]></category>
+		<category><![CDATA[Predictions]]></category>
+		<category><![CDATA[2027 trends]]></category>
+		<category><![CDATA[digital sovereignty]]></category>
+		<category><![CDATA[IDC study]]></category>
+		<category><![CDATA[public sector digital sovereignty]]></category>
+		<category><![CDATA[public sector trends]]></category>
+		<guid isPermaLink="false">http://2.79941</guid>
+
+					<description><![CDATA[<p>Governments rely on technology providers to deliver essential services, protect public resources and make complex decisions. That isn’t the problem. The problem starts when those relationships limit a government’s ability to act.  What happens when a regulation changes, a provider changes its terms or a critical workload needs to move? [...]</p>
+<p>The post <a rel="nofollow" href="https://blogs.sas.com/content/sascom/2026/10/12/the-real-test-of-digital-sovereignty-can-government-organizations-change-course/">The real test of digital sovereignty: Can government organizations change course?</a> appeared first on <a rel="nofollow" href="https://blogs.sas.com/content">SAS Blogs</a>.</p>
+]]></description>
+		
+		
+		
+			<enclosure url="https://blogs.sas.com/content/sascom/files/2026/10/SA1103KM-600x600.jpg" />
+	</item>
+		<item>
+		<title>The modified Bessel function of the second kind in SAS</title>
+		<link>https://blogs.sas.com/content/iml/2026/10/12/besselk-function-sas.html</link>
+		
+		<dc:creator><![CDATA[Rick Wicklin]]></dc:creator>
+		<pubDate>Mon, 12 Oct 2026 09:23:02 +0000</pubDate>
+				<category><![CDATA[Uncategorized]]></category>
+		<category><![CDATA[Numerical Analysis]]></category>
+		<guid isPermaLink="false">http://22.58936</guid>
+
+					<description><![CDATA[<p>Bessel functions appear in surprising places. Although originally studied in physics as the solution to differential equations that describe waves and heat diffusion, Bessel functions also have applications in probability, statistics, and signal processing. SAS software provides the JBESSEL function, which is a Bessel function of the first kind, and [...]</p>
+<p>The post <a rel="nofollow" href="https://blogs.sas.com/content/iml/2026/10/12/besselk-function-sas.html">The modified Bessel function of the second kind in SAS</a> appeared first on <a rel="nofollow" href="https://blogs.sas.com/content">SAS Blogs</a>.</p>
+]]></description>
+		
+		
+		
+			<enclosure url="https://blogs.sas.com/content/iml/files/2026/10/BesselK1-150x150.png" />
+	</item>
+		<item>
+		<title>The evolution of workforce planning in health care</title>
+		<link>https://blogs.sas.com/content/sascom/2026/10/12/the-evolution-of-workforce-planning-in-health-care/</link>
+		
+		<dc:creator><![CDATA[Heather Hallett]]></dc:creator>
+		<pubDate>Mon, 12 Oct 2026 09:00:19 +0000</pubDate>
+				<category><![CDATA[Equity and Responsibility]]></category>
+		<category><![CDATA[demand forecasting]]></category>
+		<category><![CDATA[digital twins]]></category>
+		<category><![CDATA[health care delivery]]></category>
+		<category><![CDATA[predictive analytics]]></category>
+		<category><![CDATA[Public Health]]></category>
+		<category><![CDATA[workforce planning]]></category>
+		<guid isPermaLink="false">http://2.79869</guid>
+
+					<description><![CDATA[<p>A nurse is not a nurse. At first glance, the statement may sound counterintuitive, but anyone who has worked in health care knows it’s true. Nurses are not interchangeable. They vary widely in education, licensure, scope of practice and most importantly, specialization. The care they deliver, the conditions they manage [...]</p>
+<p>The post <a rel="nofollow" href="https://blogs.sas.com/content/sascom/2026/10/12/the-evolution-of-workforce-planning-in-health-care/">The evolution of workforce planning in health care</a> appeared first on <a rel="nofollow" href="https://blogs.sas.com/content">SAS Blogs</a>.</p>
+]]></description>
+		
+		
+		
+			<enclosure url="https://blogs.sas.com/content/sascom/files/2026/10/SA110R83-600x600.jpg" />
+	</item>
+		<item>
+		<title>意思決定プロセスを再設計せよ～SAS Innovate on Tour Tokyo 2026 開催報告</title>
+		<link>https://blogs.sas.com/content/sasjapan/2026/10/10/siot2026tokyo_report/</link>
+		
+		<dc:creator><![CDATA[小林 泉]]></dc:creator>
+		<pubDate>Fri, 09 Oct 2026 16:35:10 +0000</pubDate>
+				<category><![CDATA[Uncategorized]]></category>
+		<guid isPermaLink="false">http://44.14883</guid>
+
+					<description><![CDATA[<p>2026年7月22日（水）、赤坂インターシティコンファレンスにて「SAS Innovate on Tour Tokyo 2026」を開催いたしました。事前登録は721名、当日は522名の皆さまにご参加いただきました。 今年のテーマ：「AI活用」は意思決定の再設計である データ活用、データ基盤の構築、生成AIの導入、AIエージェントの導入。多くの企業がこうした取り組みを進める一方で、期待した成果につながらないケースも少なくありません。「AI活用」という手段が目的化し、本来見直すべき業務プロセス、すなわち人がどう判断し、どう意思決定するかという仕組みそのものが問われないままになっているーこれが、SASとSASのお客様の間にある問題意識です。 価値を生み出すために必要なのは、データの統合ではなく、意思決定の統合です。従来の意思決定は局所化・サイロ化しがちで、そのような状況のままAIを既存のプロセスに当てはめるだけでは、成果は限定的で単純な効率化にとどまります。収益の最大化、そしてその前提となる顧客体験の最大化という原点に立ち返り、全社視点で価値提供を最適化すること。企業が商品を設計して消費者に情報を提供する従来の流れから、顧客起点のデータに応じて企業がビジネスモデルをフィットさせていく流れへ。AIを前提に新たなビジネスプロセスやサービスの在り方を設計し、非連続な変革につなげること。問われているのは、たとえば顧客中心の視点で、判断・意思決定のプロセスそのものを再設計する力です。 SASの信頼できるエージェンティックAIは、ガバナンスと説明可能性に裏打ちされた“根拠が追える意思決定”を可能にします。組織内外の知見とデータをつなぎ、価値創出とイノベーションを加速する。この一日は、そうした「意思決定の再設計」を軸に、オープニングセッション、Japan Keynote、ランチセッション、業界別ブレイクアウトセッション、Innovation Hubを通じて、さまざまな角度から掘り下げる場となりました。 オープニングセッション：信頼できる意思決定の土台 オープニングセッションでは、SAS本社のエグゼクティブ陣が登壇しました。意思決定を再設計するうえで欠かせない「信頼」「ガバナンス」「データ」「業界知見」という4つの土台が、それぞれの視点から語られました。 人の創造力とAIが、価値創出へと結びつく瞬間　冒頭、AIは人間を置き換えるものではなく、人間の観察力や意思決定を拡張する技術であると説明され、エージェンティックAIの活用にはガバナンスとガードレールによる精度と再現性の確保が重要であると強調されました。具体例として、Epic GamesおよびGeorgia-Pacificと連携したデジタルツインの取り組みや、デンマークの医療機器滅菌サービス企業Sterilcentralにおけるコンピュータビジョンと合成データを活用した安全管理の事例が紹介されました。 イノベーションを加速するAIガバナンス　次に、SASは、AIガバナンスを「人間の判断力を組織全体に拡張する仕組み」と位置づけていることが示されました。IDCとの共同調査から世界の企業の46％がAIに対する“信頼のジレンマ”を抱えている現状が共有され、これを解決する新製品として「SAS AI Navigator」を紹介し、ガバナンスが責任あるAI活用を加速する基盤であることが示されました。 データから意思決定へ、全社規模で　このパートでは、SAS Data Makerを用いた合成データ生成によりデータの偏りを解消し、不正取引の検知率を4％から53％まで引き上げた事例が紹介されました。また、RAGテクノロジーの製品 SAS Retrival Agent Manager やSASの意思決定管理プラットフォームである、SAS Intelligent Decisioning製品を組み合わせた、監査可能で説明可能な意思決定のデモや、ノルウェーの郵便・物流企業Posten BringにおけるSAS ViyaとMicrosoft Teamsを連携させたSAS Supply Chain Agentの事例も披露しました。 AIが変える各業界の今　最後に、いくつかの業界ユースケース～銀行・ヘルスケア・公共・スポーツなど各業界でのSASの活用事例を紹介しました。銀行業界では年間3,000億件を超える取引の意思決定を支援し8.1兆円以上の不正防止効果を生み出していること、カナダのScotiabankにおけるモデルリスク管理の効率化、製薬企業DompéによるSAS Viyaを活用した創薬プロセスの迅速化、米国ノースカロライナ州税務局における年間9億ドルの損失回避の事例などが語られ、さらにLiverpool FCとの戦略的パートナーシップによるファンエンゲージメント強化の取り組みも紹介されました。 Japan Keynote セッション：問いを立て、意思決定を再設計する 午後のJapan Keynoteは、まさに今年のテーマそのものである「意思決定の再設計」を正面から扱うセッションとなりました。多様なデータを活用した意思決定の実践アプローチ、人材育成や社外データの活用、先進企業の事例を通じて、持続的な成果創出のポイントを探りました。 AI時代に企業人に求められるのは、ツールを使いこなすスキルではなく、問いを立てる力、問いの解決方法をデザインする力、そして意思決定のプロセスを設計する力です。Japan Keynoteは、AI実装の現在地から課題を提起するセッション①、変革の具体的な実践を議論するセッション②、人材・データ・実装という3つの切り口でSASの取り組みを紹介するセッション③という流れで、このメッセージが一貫して伝えられました。 セッション① AI実装の現在地～真の成果創出に向けて～ アジア太平洋地域と日本におけるAI実装の現状を共有し、課題を提起するセッションとなりました。SAS Financial Services, [...]</p>
+<p>The post <a rel="nofollow" href="https://blogs.sas.com/content/sasjapan/2026/10/10/siot2026tokyo_report/">意思決定プロセスを再設計せよ～SAS Innovate on Tour Tokyo 2026 開催報告</a> appeared first on <a rel="nofollow" href="https://blogs.sas.com/content">SAS Blogs</a>.</p>
+]]></description>
+		
+		
+		
+			<enclosure url="https://blogs.sas.com/content/sasjapan/files/2026/10/ã¹ã¯ãªã¼ã³ã·ã§ãã-2026-10-10-010902-150x150.png" />
+	</item>
+		<item>
+		<title>Building a vehicle routing problem app on SAS Viya with Claude as the developer in the loop</title>
+		<link>https://blogs.sas.com/content/subconsciousmusings/2026/10/09/building-a-vehicle-routing-problem-app-on-sas-viya-with-claude-as-the-developer-in-the-loop/</link>
+		
+		<dc:creator><![CDATA[Carlos Pinheiro]]></dc:creator>
+		<pubDate>Fri, 09 Oct 2026 11:00:43 +0000</pubDate>
+				<category><![CDATA[Uncategorized]]></category>
+		<category><![CDATA[AI-Assisted Development]]></category>
+		<category><![CDATA[Analytics Applications]]></category>
+		<category><![CDATA[Claude]]></category>
+		<category><![CDATA[MCP]]></category>
+		<category><![CDATA[route optimization]]></category>
+		<category><![CDATA[SAS Viya]]></category>
+		<guid isPermaLink="false">http://32.22548</guid>
+
+					<description><![CDATA[<p>See how Claude and SAS Viya teamed up to turn a vehicle routing optimization program into a fully functional web app, showcasing a fast, practical approach to building AI-assisted analytics applications without extra infrastructure.</p>
+<p>The post <a rel="nofollow" href="https://blogs.sas.com/content/subconsciousmusings/2026/10/09/building-a-vehicle-routing-problem-app-on-sas-viya-with-claude-as-the-developer-in-the-loop/">Building a vehicle routing problem app on SAS Viya with Claude as the developer in the loop</a> appeared first on <a rel="nofollow" href="https://blogs.sas.com/content">SAS Blogs</a>.</p>
+]]></description>
+		
+		
+		
+			<enclosure url="https://blogs.sas.com/content/subconsciousmusings/files/2026/10/vrpfeatimg1_under1MB-150x150.jpg" />
+	</item>
+		<item>
+		<title>AI needs context you can trust</title>
+		<link>https://blogs.sas.com/content/sascom/2026/10/09/ai-needs-context-you-can-trust/</link>
+		
+		<dc:creator><![CDATA[Vrushali Sawant]]></dc:creator>
+		<pubDate>Fri, 09 Oct 2026 11:00:10 +0000</pubDate>
+				<category><![CDATA[Uncategorized]]></category>
+		<category><![CDATA[2027 trends]]></category>
+		<category><![CDATA[agentic AI]]></category>
+		<category><![CDATA[AI governance]]></category>
+		<category><![CDATA[IDC study]]></category>
+		<category><![CDATA[Retrieval-augmented generation]]></category>
+		<category><![CDATA[SAS Retrieval Agent Manager]]></category>
+		<category><![CDATA[trust]]></category>
+		<category><![CDATA[Trustworthy AI]]></category>
+		<guid isPermaLink="false">http://2.79923</guid>
+
+					<description><![CDATA[<p>Trustworthy AI is more than complying with regulations or checking governance boxes. It is about creating conditions for people to use AI with confidence. And as AI becomes more embedded in enterprise work, that confidence increasingly depends on the context behind an answer: where the information came from, whether it [...]</p>
+<p>The post <a rel="nofollow" href="https://blogs.sas.com/content/sascom/2026/10/09/ai-needs-context-you-can-trust/">AI needs context you can trust</a> appeared first on <a rel="nofollow" href="https://blogs.sas.com/content">SAS Blogs</a>.</p>
+]]></description>
+		
+		
+		
+			<enclosure url="https://blogs.sas.com/content/sascom/files/2026/03/SA1ZZ4K-600x600.jpg" />
+	</item>
+		<item>
+		<title>AI found the pattern. Who makes the decision?</title>
+		<link>https://blogs.sas.com/content/sascom/2026/10/09/ai-found-the-pattern-who-makes-the-decision/</link>
+		
+		<dc:creator><![CDATA[Frederik Bruun]]></dc:creator>
+		<pubDate>Fri, 09 Oct 2026 09:00:30 +0000</pubDate>
+				<category><![CDATA[Innovation]]></category>
+		<category><![CDATA[AI governance in banking]]></category>
+		<category><![CDATA[AI in banking]]></category>
+		<category><![CDATA[aml]]></category>
+		<category><![CDATA[banking trends]]></category>
+		<category><![CDATA[brewing curiosity]]></category>
+		<category><![CDATA[public sector trends]]></category>
+		<guid isPermaLink="false">http://2.79902</guid>
+
+					<description><![CDATA[<p>The first question should not be, “What can AI do?” It should be, “What decision are we trying to improve?” Episode 4 of Brewing Curiosity got me thinking about this question and about something I see often in conversations about AI in banking. In the rush to explore what new [...]</p>
+<p>The post <a rel="nofollow" href="https://blogs.sas.com/content/sascom/2026/10/09/ai-found-the-pattern-who-makes-the-decision/">AI found the pattern. Who makes the decision?</a> appeared first on <a rel="nofollow" href="https://blogs.sas.com/content">SAS Blogs</a>.</p>
+]]></description>
+		
+		
+		
+			<enclosure url="https://blogs.sas.com/content/sascom/files/2026/10/SA1YW6Y-600x600.jpg" />
+	</item>
+		<item>
+		<title>Can data show where cancer outreach is needed most?</title>
+		<link>https://blogs.sas.com/content/subconsciousmusings/2026/10/08/can-data-show-where-cancer-outreach-is-needed-most/</link>
+		
+		<dc:creator><![CDATA[Kelsey Young]]></dc:creator>
+		<pubDate>Thu, 08 Oct 2026 09:00:54 +0000</pubDate>
+				<category><![CDATA[Uncategorized]]></category>
+		<category><![CDATA[breast cancer awareness]]></category>
+		<category><![CDATA[Cancer]]></category>
+		<category><![CDATA[cancer research]]></category>
+		<category><![CDATA[Kay Yow Cancer Fund]]></category>
+		<category><![CDATA[Public Health]]></category>
+		<category><![CDATA[SAS Viya]]></category>
+		<guid isPermaLink="false">http://32.22713</guid>
+
+					<description><![CDATA[<p>Organizations have access to more data than ever before. The challenge has shifted from finding data to making sense of it. Understanding where programs are already making an impact is one part of the picture. The next step is looking ahead to where additional outreach and resources could make a [...]</p>
+<p>The post <a rel="nofollow" href="https://blogs.sas.com/content/subconsciousmusings/2026/10/08/can-data-show-where-cancer-outreach-is-needed-most/">Can data show where cancer outreach is needed most?</a> appeared first on <a rel="nofollow" href="https://blogs.sas.com/content">SAS Blogs</a>.</p>
+]]></description>
+		
+		
+		
+			<enclosure url="https://blogs.sas.com/content/subconsciousmusings/files/2026/10/kycf12-150x150.jpg" />
+	</item>
+	</channel>
+</rss>
