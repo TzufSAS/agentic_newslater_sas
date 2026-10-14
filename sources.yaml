@@ -1,4 +1,4 @@
-# Source registry. Each entry's `type` picks a fetcher (rss | scraper).
+# Source registry. Each entry's `type` picks a fetcher (rss | scraper | ...).
 # `lookback_days` is how far back to look on a first run; later runs look back to this
 # source's last successful fetch (plus one day of overlap). `silent_after_days` raises a "gone quiet" alert.
 defaults: {lookback_days: 1, silent_after_days: 14}
@@ -6,13 +6,23 @@ defaults: {lookback_days: 1, silent_after_days: 14}
 sources:
   # SAS Blogs: all topics, via the legacy scraper
   - {id: sas-blogs, name: SAS Blogs, type: scraper, scraper: sas_blogs, url: "https://blogs.sas.com/content/"}
-  # Official SAS Software YouTube channel, via its Atom feed
-  - {id: yt-sassoftware, name: SAS Software (YouTube), type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCtOiaxdcY_6RsRUpBg_2LoQ"}
+  # SAS Communities library (legacy scraper, headless Chromium via Playwright: the workflow
+  # installs the `browser` extra and Chromium). The library publishes most days.
+  - {id: sas-communities, name: SAS Communities Library, type: scraper, scraper: sas_communities, url: "https://communities.sas.com/t5/SAS-Communities-Library/tkb-p/library", silent_after_days: 7}
 
-  # --- disabled until later milestones ---
-  # SAS Communities library (legacy scraper)
-  - {id: sas-communities, name: SAS Communities Library, type: scraper, scraper: sas_communities, url: "https://communities.sas.com/t5/SAS-Communities-Library/tkb-p/library", enabled: false}
+  # YouTube channels, via their Atom feeds
+  # Official SAS Software channel
+  - {id: yt-sassoftware, name: SAS Software (YouTube), type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCtOiaxdcY_6RsRUpBg_2LoQ"}
   # SAS Users channel (@SASUsers)
-  - {id: yt-sasusers, name: SAS Users (YouTube), type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCWOfmTlbeesYiDJNflqsWQA", enabled: false}
-  # David Weik (@DavidWeik); posts rarely, so allow a longer silence
-  - {id: yt-davidweik, name: David Weik (YouTube), type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCnWSs3FDzdvJF8G4HuiteAw", silent_after_days: 45, enabled: false}
+  - {id: yt-sasusers, name: SAS Users (YouTube), type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCWOfmTlbeesYiDJNflqsWQA"}
+  # David Weik (@DavidWeik); posts rarely (every ~6 weeks), so allow a longer silence
+  - {id: yt-davidweik, name: David Weik (YouTube), type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCnWSs3FDzdvJF8G4HuiteAw", silent_after_days: 45}
+
+  # --- PLACEHOLDERS: entries still to be added (do not enable before the fetcher type exists) ---
+  # sassoftware-github: commits to the default branch of a shortlist of github.com/sassoftware repos.
+  #   type: github_org_commits. Needs GITHUB_TOKEN (the workflow passes ${{ github.token }}).
+  # - {id: sassoftware-github, name: SAS Software on GitHub, type: github_org_commits}
+  #
+  # viya-whats-new: Viya "What's New" documentation page, read with one Claude extraction call.
+  #   type: claude_extract. Needs ANTHROPIC_API_KEY.
+  # - {id: viya-whats-new, name: SAS Viya What's New, type: claude_extract}

@@ -295,6 +295,43 @@ def test_communities_paginates_when_page_all_recent(monkeypatch):
     assert len(arts) == 2  # page 2 repeats the same URLs
 
 
+COMMUNITIES_RENDERED = (FIXTURES / "communities_page_rendered.html").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "since, titles",
+    [
+        (
+            datetime(2026, 10, 11, tzinfo=UTC),
+            [
+                "CAS State Transfer considerations",
+                # visible "Latest post on 05-01-2026" (a comment date) must not win
+                "Request Federated Single Sign-On for SAS Customer Intelligence 360",
+            ],
+        ),
+        (
+            datetime(2026, 10, 1, tzinfo=UTC),
+            [
+                "CAS State Transfer considerations",
+                "Request Federated Single Sign-On for SAS Customer Intelligence 360",
+                "Validating Large Datasets in SAS Viya: PROC SQL vs. Visual Analytics",
+                "Configuring a CTR Template",
+            ],
+        ),
+    ],
+)
+def test_communities_weekday_dates_use_title_attribute(monkeypatch, since, titles):
+    """Oct 2026 layout: visible text is "Monday"/"a week ago"; the date is in span[title]."""
+    install_fake_playwright(monkeypatch, {BASE: COMMUNITIES_RENDERED})
+    arts = communities_scraper.scrape_communities(since=since, max_pages=1)
+    assert [a.title for a in arts] == titles  # the undated sidebar row is skipped
+    first = arts[0]
+    assert first.date == "10-12-2026"
+    assert first.author == "EdoardoRiva"
+    assert first.topics == ["Administration and Deployment", "SAS Viya"]
+    assert first.url.endswith("/CAS-State-Transfer-considerations/ta-p/994788")
+
+
 def test_communities_strict_when_all_loads_fail(monkeypatch):
     install_fake_playwright(monkeypatch, {}, fail=True)
     assert communities_scraper.scrape_communities() == []
