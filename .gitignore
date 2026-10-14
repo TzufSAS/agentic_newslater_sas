@@ -9,3 +9,6 @@ build/
 .DS_Store
 
 nohup.out
+out/
+*.db
+*.log
