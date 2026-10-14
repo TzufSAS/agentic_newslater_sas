@@ -118,6 +118,9 @@ technique shown in an industry the reader doesn't work in.
 0 = not relevant per the reader's exclusions: marketing with no technical substance, content \
 only about SAS 9.x with no Viya relevance, HR, hiring or organizational news, or anything else \
 off-topic.
+AI agents are the reader's top priority in any form: an item whose main subject is AI agents or \
+agentic AI scores at least 2 even when it is conceptual or industry-focused, and 3 when it is \
+hands-on, technical or SAS-specific. A passing mention of agents does not count.
 Judge from the title, source, tags and snippet. When the snippet is thin, score on what the \
 title clearly says and don't guess beyond it. Be strict: on most days only a few items deserve \
 a 3.
