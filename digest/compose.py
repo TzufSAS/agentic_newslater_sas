@@ -169,7 +169,14 @@ def _sections(d: Digest) -> list[_Section]:
     by_topic: dict[str, list[DigestItem]] = {}
     for it in rest:
         by_topic.setdefault(_clean(it.topic) or "Other", []).append(it)
-    order = sorted(by_topic, key=lambda t: (-len(by_topic[t]), t.lower()))
+    # Groups: best score in the group first, then bigger groups, then name;
+    # the catch-all "Other" group is always last (before "Not yet summarized").
+    order = sorted(by_topic, key=lambda t: (
+        t == "Other",
+        -max(i.score or 0 for i in by_topic[t]),
+        -len(by_topic[t]),
+        t.lower(),
+    ))
     for t in order:
         grp = sorted(by_topic[t], key=lambda i: (-(i.score or 0),) + _newest_key(i))
         sections.append(_Section(t, [_item_view(i, show_source=True) for i in grp]))

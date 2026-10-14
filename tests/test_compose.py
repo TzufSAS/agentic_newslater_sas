@@ -102,14 +102,44 @@ def test_scored_top_picks_first_and_score_zero_omitted():
 
 def test_scored_topic_grouping_order_and_reason():
     html, _ = render(scored_digest())
-    # groups: AI(3), Viya(2: the two non-top-pick), then size-1 groups by name: Other, Zeta
-    order = [pos(html, ">AI<"), pos(html, ">Viya<"), pos(html, ">Other<"), pos(html, ">Zeta<")]
+    # groups by best score, then size, then name: AI(max 2, 3 items), Viya(max 2, 2 items),
+    # Zeta(max 1); "Other" is always last
+    order = [pos(html, ">AI<"), pos(html, ">Viya<"), pos(html, ">Zeta<"), pos(html, ">Other<")]
     assert order == sorted(order)
     # within a group: higher score first
     assert pos(html, "AI one") < pos(html, "AI three") < pos(html, "AI two")
     assert "Reason v1" in html and "Reason a1" in html
     assert "Why it matters:" in html
     assert "Desc new" in html
+
+
+def test_other_group_is_last_even_when_largest_and_best():
+    d = digest([
+        item("Other a", score=2, topic="Other", day=12),
+        item("Other b", score=2, topic="Other", day=11),
+        item("Other c", score=2, topic="Other", day=10),
+        item("Agents one", score=1, topic="AI agents", day=12),
+        item("Unsum", day=12),  # unscored
+    ], enriched=True)
+    html, text = render(d)
+    for out in (html, text):
+        assert pos(out, "Agents one") < pos(out, "Other a")
+        # "Not yet summarized" stays after Other
+        assert pos(out, "Other c") < pos(out, "Unsum")
+
+
+def test_group_with_higher_top_score_beats_bigger_group():
+    d = digest([
+        item("Big one", score=1, topic="Big", day=12),
+        item("Big two", score=1, topic="Big", day=12),
+        item("Big three", score=1, topic="Big", day=12),
+        item("Small hit", score=2, topic="Small", day=12),
+        item("Tie a", score=1, topic="Alpha", day=12),
+        item("Tie b", score=1, topic="Alpha", day=12),
+    ], enriched=True)
+    html, _ = render(d)
+    # Small (max 2) first; then equal max-score 1: bigger Big(3) before Alpha(2)
+    assert pos(html, ">Small<") < pos(html, ">Big<") < pos(html, ">Alpha<")
 
 
 # ---------------------------------------------------------------- nothing new / subject

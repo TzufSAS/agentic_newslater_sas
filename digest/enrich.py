@@ -138,6 +138,8 @@ webinar recording, customer story, code update...) and what it covers.
 - One line of at most about 20 words.
 - Say why the item matters, or doesn't, to this reader specifically, in terms of their \
 interests.
+- Never mention scores, score numbers, the scoring rules or what the reader prioritizes "at this \
+level". State in plain words what the reader gets out of the item, or why it is of little use.
 </reason_rules>
 
 <topic_rules>
