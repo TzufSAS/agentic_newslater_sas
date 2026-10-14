@@ -198,17 +198,31 @@ def _run(args: argparse.Namespace) -> int:
               f"{'' if store.db_kind == 'dry-run' else ', live DB is never marked by dry runs'})")
     print(f"New items: {report.items_new}")
     en = report.stats.get("enrichment")
+    ex = report.stats.get("extraction")
+    total = report.stats.get("claude_total") or {}
+
+    def _usd(v):
+        return "$%.4f" % v if v is not None else "n/a"
+
     if en is None:
         print("Claude:   skipped (--no-enrich)")
     else:
-        tokens = en.get("tokens")
-        cost = en.get("cost_usd")
         models = ", ".join(en.get("models") or []) or f"{en['model']} (not called)"
         print(f"Claude:   {models}")
+    if ex is not None:
+        print(f"Extract:  {ex['calls']} call(s) ({', '.join(ex['models'])}) for "
+              f"{', '.join(ex['by_source'])}: {_usd(ex['cost_usd'])}")
+    if en is not None or ex is not None:
+        tokens = total.get("tokens")
         if tokens:
             print(f"Tokens:   in={tokens['input']} out={tokens['output']} "
                   f"cache_write={tokens['cache_creation']} cache_read={tokens['cache_read']}")
-        print(f"Cost:     {'$%.4f' % cost if cost is not None else 'n/a'}")
+        split = ""
+        if ex is not None:
+            split = (f" (enrichment {_usd(total.get('enrichment_cost_usd')) if en else 'skipped'}, "
+                     f"extraction {_usd(total.get('extraction_cost_usd'))})")
+        print(f"Cost:     {_usd(total.get('cost_usd'))}{split}")
+    if en is not None:
         if "n_shown" in en:
             print(f"Enriched: {en['n_enriched']} now, {en['n_cached']} earlier; shown {en['n_shown']}, "
                   f"score 0: {en['n_scored_zero']}, beyond cap: {en['n_beyond_cap']}, "

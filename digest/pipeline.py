@@ -222,6 +222,46 @@ def _run_enrichment(
     return enrichment, scores, stats
 
 
+def _call_totals(calls: list[dict]) -> tuple[dict[str, int] | None, float | None]:
+    """(tokens, cost_usd) of Claude call records (digest.enrich.CallRecord.as_dict() shape).
+
+    tokens is None when there were no calls; cost is None when there were no calls or a
+    billed call has an unknown price (same rule as EnrichResult.cost_usd).
+    """
+    if not calls:
+        return None, None
+    tokens = {
+        "input": sum(int(c.get("input_tokens") or 0) for c in calls),
+        "output": sum(int(c.get("output_tokens") or 0) for c in calls),
+        "cache_creation": sum(int(c.get("cache_creation_input_tokens") or 0) for c in calls),
+        "cache_read": sum(int(c.get("cache_read_input_tokens") or 0) for c in calls),
+    }
+    if any(c.get("cost_usd") is None and (c.get("input_tokens") or c.get("output_tokens")) for c in calls):
+        return tokens, None
+    return tokens, round(sum(c.get("cost_usd") or 0.0 for c in calls), 8)
+
+
+def _extraction_stats(per_source: dict[str, list[dict]]) -> dict | None:
+    """Claude calls made by fetchers (claude_extract): totals plus a per-source breakdown."""
+    per_source = {sid: calls for sid, calls in per_source.items() if calls}
+    if not per_source:
+        return None
+    all_calls = [c for calls in per_source.values() for c in calls]
+    tokens, cost = _call_totals(all_calls)
+    by_source = {}
+    for sid, calls in per_source.items():
+        t, c = _call_totals(calls)
+        by_source[sid] = {"calls": len(calls), "tokens": t, "cost_usd": c}
+    return {
+        "calls": len(all_calls),
+        "tokens": tokens,
+        "cost_usd": cost,
+        "models": sorted({c["model"] for c in all_calls if c.get("model")}),
+        "request_ids": [c["request_id"] for c in all_calls if c.get("request_id")],
+        "by_source": by_source,
+    }
+
+
 def _write_log_line(path: Path, record: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as f:
@@ -270,6 +310,7 @@ def run_pipeline(
 
     alerts: list[SourceAlert] = []
     source_stats: dict[str, dict] = {}
+    fetch_calls: dict[str, list[dict]] = {}  # Claude calls made by fetchers, per source
     n_failed = 0
     n_inserted = 0
 
@@ -292,6 +333,8 @@ def run_pipeline(
             result.error = f"StoreError: {type(e).__name__}: {e}"
             new = []
         n_inserted += len(new)
+        if result.calls:
+            fetch_calls[source.id] = list(result.calls)
 
         stat = source_stats[source.id] = {
             "ok": result.ok,
@@ -302,6 +345,9 @@ def run_pipeline(
             "duration_s": round(result.duration_s, 3),
             "since": since.isoformat(),
         }
+        if result.calls:
+            tokens, cost = _call_totals(result.calls)
+            stat["claude"] = {"calls": result.calls, "tokens": tokens, "cost_usd": cost}
         logger.info(
             "source %s: %s found=%d new=%d (%.1fs)",
             source.id, "ok" if result.ok else "FAILED", len(result.items), len(new), result.duration_s,
@@ -451,6 +497,21 @@ def run_pipeline(
     }
     if enrich_stats is not None:
         stats["enrichment"] = enrich_stats
+    extraction = _extraction_stats(fetch_calls)
+    if extraction is not None:
+        stats["extraction"] = extraction
+    # Run totals over every Claude call: enrichment plus fetch-time extraction.
+    all_calls = (enrich_stats["calls"] if enrich_stats else []) + [
+        c for calls in fetch_calls.values() for c in calls
+    ]
+    total_tokens, total_cost = _call_totals(all_calls)
+    stats["claude_total"] = {
+        "calls": len(all_calls),
+        "tokens": total_tokens,
+        "cost_usd": total_cost,
+        "enrichment_cost_usd": enrich_stats["cost_usd"] if enrich_stats else None,
+        "extraction_cost_usd": extraction["cost_usd"] if extraction else None,
+    }
     if error is not None:
         stats["error"] = _truncate(error, 1000)
     finished_at = now + timedelta(seconds=elapsed)
@@ -472,10 +533,14 @@ def run_pipeline(
                 "stats": stats,
                 "html_path": str(html_path) if error is None else None,
                 "text_path": str(text_path) if error is None else None,
-                "tokens": enrich_stats["tokens"] if enrich_stats else None,
-                "cost_usd": enrich_stats["cost_usd"] if enrich_stats else None,
-                "models": enrich_stats["models"] if enrich_stats else [],
-                "request_ids": enrich_stats["request_ids"] if enrich_stats else [],
+                # totals over enrichment + extraction; the split is in stats["claude_total"]
+                "tokens": total_tokens,
+                "cost_usd": total_cost,
+                "models": sorted(
+                    set(enrich_stats["models"] if enrich_stats else []) | set(extraction["models"] if extraction else [])
+                ),
+                "request_ids": (enrich_stats["request_ids"] if enrich_stats else [])
+                + (extraction["request_ids"] if extraction else []),
             },
         )
 
