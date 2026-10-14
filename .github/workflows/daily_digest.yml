@@ -1,9 +1,7 @@
+# LEGACY: superseded by the digest/ pipeline; manual only
 name: SAS Daily Digest
 
 on:
-  schedule:
-    # Run every day at 06:00 UTC (08:00 Israel time)
-    - cron: '0 6 * * *'
   workflow_dispatch:  # Allow manual trigger
 
 jobs:
@@ -20,10 +18,11 @@ jobs:
         with:
           python-version: '3.11'
           cache: 'pip'
+          cache-dependency-path: legacy/requirements.txt
 
       - name: Install dependencies
         run: |
-          pip install -r requirements.txt
+          pip install -r legacy/requirements.txt
           python -m playwright install --with-deps chromium
 
       - name: Run SAS Content Agent
@@ -35,7 +34,7 @@ jobs:
           EMAIL_RECIPIENTS: ${{ secrets.EMAIL_RECIPIENTS }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           LOG_LEVEL: INFO
-        run: python main.py
+        run: python legacy/main.py
 
       - name: Upload logs
         if: always()
