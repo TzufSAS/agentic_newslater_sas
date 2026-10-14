@@ -26,6 +26,26 @@ back to the last successful fetch minus a day, which covers the whole previous d
 Cost: a commit shows up in the digest up to ~28 h after it was made (a daily run shortly
 after 00:00Z reports yesterday).
 
+Merge commits
+-------------
+Repos that merge PRs with "Create a merge commit" carry the PR's work in branch commits whose
+committer dates may predate the window, so the merge commit is the only reliable trace of the PR.
+A commit whose message starts with ``Merge pull request #N from ...`` is therefore KEPT; its
+subject becomes ``PR #N: <title>`` (the first non-empty body line; the header if there is no
+body) and it is bucketed by the merge commit's own committer date. Other merge commits
+(``Merge branch ...``, ``Merge remote-tracking branch ...``, any other multi-parent commit) are
+dropped. Bot filtering applies to PR merges too. A PR's branch commits that fall inside the
+window are kept as well (duplicate intent, accepted).
+
+Commits are collected page by page (100 per page) up to ``max_commits_per_repo`` (default 300);
+hitting the cap adds a warning naming the repo. A failed commits request for a repo (anything
+except 409 empty repo) raises, so the whole source fails and its window is re-read next run.
+
+Known limitation: a commit pushed after a run but committed earlier (committer date before the
+cutoff of a day that was already reported) is not reported, because its repo-day URL is already
+stored and the commit is outside any later window; it only shows up if it arrives through a PR
+merge commit (which carries a fresh committer date).
+
 Guarantees: a commit is never reported twice (its repo-day URL is stored once, built from the
 complete day), and every repo-day is reported once the day is complete. The oldest day in a
 window can be only partly covered (``since`` cuts it); it keeps the same stable URL.
@@ -55,10 +75,16 @@ MAX_AUTHORS = 3
 MAX_SUBJECT = 200
 BOT_NAMES = {"dependabot", "dependabot-preview", "renovate", "renovate-bot", "github-actions"}
 _WS = re.compile(r"\s+")
+_PR_MERGE = re.compile(r"Merge pull request #(\d+) from ")
+DEFAULT_MAX_COMMITS = 300
 
 
 class GithubRateLimited(RuntimeError):
     """Rate limit hit; raised so run_fetcher marks the whole source failed."""
+
+
+class GithubRepoError(RuntimeError):
+    """A repo's commits could not be read; raised so run_fetcher marks the whole source failed."""
 
 
 def _utcnow() -> datetime:
@@ -97,11 +123,33 @@ def _is_bot_commit(c: dict) -> bool:
     return any(_is_bot_name(n) for n in (author.get("login"), committer.get("login"), git_author.get("name")))
 
 
-def _is_merge_commit(c: dict) -> bool:
+def _message(c: dict) -> str:
+    return (c.get("commit") or {}).get("message") or ""
+
+
+def _pr_number(c: dict) -> str | None:
+    m = _PR_MERGE.match(_message(c))
+    return m.group(1) if m else None
+
+
+def _is_dropped_merge(c: dict) -> bool:
+    """Merge commits other than PR merges (those are kept, see module docstring)."""
+    if _pr_number(c):
+        return False
     if len(c.get("parents") or []) > 1:
         return True
-    message = (c.get("commit") or {}).get("message") or ""
-    return message.startswith(("Merge pull request", "Merge branch"))
+    return _message(c).startswith(("Merge pull request", "Merge branch", "Merge remote-tracking branch"))
+
+
+def _subject(c: dict) -> str:
+    """One-line subject: the first message line, or ``PR #N: <title>`` for a PR merge commit."""
+    lines = _message(c).split("\n")
+    header = _one_line(lines[0])
+    number = _pr_number(c)
+    if number:
+        title = next((t for t in (_one_line(x) for x in lines[1:]) if t), "")
+        return f"PR #{number}: {title}" if title else header
+    return header
 
 
 def commit_url(org: str, repo: str, branch: str, day: str) -> str:
@@ -182,6 +230,41 @@ def _list_candidate_repos(org, since, headers, *, exclude, include_forks, includ
         page += 1
 
 
+def _fetch_repo_commits(org, name, branch, since, cutoff, headers, max_commits):
+    """All commits of ``branch`` in [since, cutoff), newest first, paginated up to ``max_commits``.
+
+    Returns (commits, capped). 409 (empty repository) yields no commits. Any other failure raises.
+    """
+    commits: list[dict] = []
+    page = 1
+    while True:
+        try:
+            resp = _get(
+                f"/repos/{quote(org)}/{quote(name)}/commits",
+                {"sha": branch, "since": _iso(since), "until": _iso(cutoff), "per_page": PER_PAGE, "page": page},
+                headers,
+            )
+            if resp.status_code == 409:  # empty repository
+                return commits, False
+            resp.raise_for_status()
+            batch = resp.json()
+        except GithubRateLimited:
+            raise
+        except requests.HTTPError as e:
+            status = getattr(e.response, "status_code", None) or getattr(resp, "status_code", "?")
+            raise GithubRepoError(f"{org}/{name}: commits request failed (HTTP {status})") from e
+        except (requests.RequestException, ValueError) as e:
+            raise GithubRepoError(f"{org}/{name}: commits request failed: {type(e).__name__}: {e}") from e
+        if not isinstance(batch, list):
+            raise GithubRepoError(f"{org}/{name}: unexpected commits response (HTTP {resp.status_code})")
+        commits.extend(batch)
+        if len(batch) < PER_PAGE:
+            return commits, False
+        if len(commits) >= max_commits:
+            return commits[:max_commits], True
+        page += 1
+
+
 def _author_label(c: dict) -> str:
     return _one_line(((c.get("commit") or {}).get("author") or {}).get("name") or (c.get("author") or {}).get("login"))
 
@@ -207,7 +290,7 @@ def _build_items(source, org, repo, branch, commits, cutoff) -> list[RawItem]:
         n = len(entries)
         subjects = []
         for _, c in entries:
-            subject = _one_line(((c.get("commit") or {}).get("message") or "").split("\n", 1)[0])
+            subject = _subject(c)
             if subject:
                 subjects.append("- " + subject[:MAX_SUBJECT])
         snippet = "\n".join(([desc] if desc else []) + subjects)
@@ -243,7 +326,7 @@ class GithubOrgCommitsFetcher:
         include_forks = bool(getattr(source, "include_forks", False))
         include_archived = bool(getattr(source, "include_archived", False))
         max_repos = int(getattr(source, "max_repos", 60))
-        max_commits = max(1, min(int(getattr(source, "max_commits_per_repo", 30)), 100))
+        max_commits = max(1, int(getattr(source, "max_commits_per_repo", DEFAULT_MAX_COMMITS)))
         since = since.astimezone(timezone.utc) if since.tzinfo else since.replace(tzinfo=timezone.utc)
 
         token = os.environ.get("GITHUB_TOKEN")
@@ -267,22 +350,12 @@ class GithubOrgCommitsFetcher:
         items: list[RawItem] = []
         for repo in repos:
             name, branch = repo["name"], repo.get("default_branch") or "main"
-            try:
-                resp = _get(
-                    f"/repos/{quote(org)}/{quote(name)}/commits",
-                    {"sha": branch, "since": _iso(since), "until": _iso(cutoff), "per_page": max_commits},
-                    headers,
+            commits, capped_commits = _fetch_repo_commits(org, name, branch, since, cutoff, headers, max_commits)
+            if capped_commits:
+                warnings.append(
+                    f"{org}/{name}: reached max_commits_per_repo={max_commits} commits since {_iso(since)}; older ones skipped"
                 )
-                if resp.status_code == 409:  # empty repository
-                    continue
-                resp.raise_for_status()
-                commits = resp.json()
-            except GithubRateLimited:
-                raise
-            except (requests.RequestException, ValueError) as e:
-                warnings.append(f"{org}/{name}: commits fetch failed: {type(e).__name__}: {e}")
-                continue
-            kept = [c for c in commits if not _is_bot_commit(c) and not _is_merge_commit(c)]
+            kept = [c for c in commits if not _is_bot_commit(c) and not _is_dropped_merge(c)]
             if kept:
                 items.extend(_build_items(source, org, repo, branch, kept, cutoff))
 

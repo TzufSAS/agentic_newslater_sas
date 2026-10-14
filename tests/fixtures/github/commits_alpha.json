@@ -63,7 +63,7 @@
    "login": "web-flow"
   },
   "commit": {
-   "message": "Merge pull request #12 from x/y",
+   "message": "Merge remote-tracking branch 'origin/dev'",
    "author": {
     "name": "Bob Dev",
     "date": "2026-10-13T12:00:00Z"

@@ -105,7 +105,7 @@ def test_basic_run_headers_and_filtering(monkeypatch):
     assert headers["Accept"] == "application/vnd.github+json"
     assert headers["X-GitHub-Api-Version"] == "2022-11-28"
     assert headers["User-Agent"]
-    assert params == {"sha": "main", "since": "2026-10-11T00:00:00Z", "until": "2026-10-14T00:00:00Z", "per_page": 30}
+    assert params == {"sha": "main", "since": "2026-10-11T00:00:00Z", "until": "2026-10-14T00:00:00Z", "per_page": 100, "page": 1}
     assert fake.calls[0][1] == {"type": "public", "sort": "pushed", "direction": "desc", "per_page": 100, "page": 1}
     # only list endpoints
     assert all(p == "/orgs/sassoftware/repos" or p.endswith("/commits") for p in fake.paths())
@@ -152,7 +152,7 @@ def test_bot_and_merge_filtering(monkeypatch):
     text13, text12 = alpha["2026-10-13"].snippet, alpha["2026-10-12"].snippet
     assert "Fix flaky test" in text13 and "Add CAS action docs" in text13
     assert "Bump lib" not in text13  # dependabot[bot]
-    assert "Merge pull request" not in text13  # message-based merge
+    assert "Merge remote-tracking" not in text13  # message-based merge (single parent, no PR header)
     assert "Update README" in text12
     for gone in ("Resolve conflicts", "renovate", "Merge branch", "ci: update workflow"):
         assert gone not in text12
@@ -238,17 +238,16 @@ def test_url_shape_and_canonical_stability(monkeypatch):
     )
 
 
-def test_per_repo_error_becomes_warning(monkeypatch):
-    fake = FakeGithub(commits={
-        "alpha": requests.ConnectionError("boom"),
-        "epsilon": load("commits_epsilon.json"),
-        "Sas-Internal": Resp(500),
-    })
-    res = fetch(fake, monkeypatch, include_archived=False)
-    assert res.ok
-    assert [i.title for i in res.items] == ["epsilon: 1 commit on 2026-10-12"]
-    assert len(res.warnings) == 2
-    assert any("sassoftware/alpha" in w and "boom" in w for w in res.warnings)
+@pytest.mark.parametrize("failure,expect", [
+    (requests.ConnectionError("boom"), "boom"),
+    (Resp(500), "HTTP 500"),
+    (Resp(404), "HTTP 404"),
+])
+def test_per_repo_error_fails_source_via_run_fetcher(monkeypatch, failure, expect):
+    fake = FakeGithub(commits={"alpha": failure, "epsilon": load("commits_epsilon.json")})
+    res = fetch(fake, monkeypatch)
+    assert not res.ok and res.items == []
+    assert "sassoftware/alpha" in res.error and expect in res.error
 
 
 def test_empty_repo_409_is_silent(monkeypatch):
@@ -277,10 +276,10 @@ def test_rate_limit_on_repo_list_fails_source(monkeypatch):
     assert not res.ok and "rate limit" in res.error
 
 
-def test_plain_403_on_repo_is_warning_not_failure(monkeypatch):
+def test_plain_403_on_repo_fails_source(monkeypatch):
     fake = FakeGithub(commits={"alpha": Resp(403, {"message": "blocked"}), "epsilon": load("commits_epsilon.json")})
     res = fetch(fake, monkeypatch)
-    assert res.ok and len(res.warnings) == 1 and len(res.items) == 1
+    assert not res.ok and res.items == [] and "sassoftware/alpha" in res.error and "HTTP 403" in res.error
 
 
 def test_repo_list_http_error_fails_source(monkeypatch):
@@ -320,12 +319,6 @@ def test_max_repos_cap(monkeypatch):
     # cap exactly equal to the candidate count: no warning
     res = fetch(FakeGithub(), monkeypatch, max_repos=2, exclude_repos=["sas-internal"])
     assert res.warnings == []
-
-
-def test_max_commits_per_repo_passed_as_per_page(monkeypatch):
-    fake = FakeGithub()
-    fetch(fake, monkeypatch, max_commits_per_repo=7)
-    assert all(c[1]["per_page"] == 7 for c in fake.calls if c[0].endswith("/commits"))
 
 
 def _c(sha, when, msg="change"):
@@ -404,3 +397,115 @@ def test_complete_day_reported_exactly_once_across_runs(monkeypatch):
         ("alpha: 3 commits on 2026-10-13", "- late on D\n- mid D\n- early D")
     ]
     assert delivered[2] == []  # overlap re-read of D: same URL, deduped, never reported twice
+
+
+def _pr_merge(sha, when, number, body, login="dev", parents=2, header=None):
+    msg = (header or f"Merge pull request #{number} from sassoftware/feature") + (f"\n\n{body}" if body is not None else "")
+    c = _c(sha, when, msg)
+    c["author"] = {"login": login}
+    c["parents"] = [{"sha": f"p{i}"} for i in range(parents)]
+    return c
+
+
+def test_pr_merge_commit_kept_with_pr_title_subject(monkeypatch):
+    commits = [
+        _pr_merge("m1", "2026-10-06T10:00:00Z", 269, "\n  Add new custom step \n\nlonger description"),
+        _c("b1", "2026-10-06T09:00:00Z", "branch commit inside window"),
+    ]
+    res = fetch(FakeGithub(repos=_one_repo(), commits={"alpha": commits}), monkeypatch,
+                since=datetime(2026, 10, 5, tzinfo=timezone.utc))
+    (item,) = res.items
+    assert item.title == "alpha: 2 commits on 2026-10-06"
+    assert item.snippet == "- PR #269: Add new custom step\n- branch commit inside window"
+    assert item.published_at == datetime(2026, 10, 6, 10, 0, tzinfo=timezone.utc)
+
+
+def test_pr_merge_commit_bucketed_by_its_own_date(monkeypatch):
+    # branch commits are old (outside the window, never returned); the merge commit is the only trace
+    commits = [_pr_merge("m1", "2026-10-12T08:00:00Z", 7, "Fix the thing")]
+    res = fetch(FakeGithub(repos=_one_repo(), commits={"alpha": commits}), monkeypatch)
+    (item,) = res.items
+    assert item.title == "alpha: 1 commit on 2026-10-12"
+    assert item.snippet == "- PR #7: Fix the thing"
+    assert "2026-10-12" in item.url
+
+
+def test_pr_merge_without_body_falls_back_to_header(monkeypatch):
+    commits = [_pr_merge("m1", "2026-10-12T08:00:00Z", 8, None)]
+    res = fetch(FakeGithub(repos=_one_repo(), commits={"alpha": commits}), monkeypatch)
+    assert res.items[0].snippet == "- Merge pull request #8 from sassoftware/feature"
+
+
+def test_other_merge_commits_dropped(monkeypatch):
+    commits = [
+        _pr_merge("m1", "2026-10-12T08:00:00Z", 0, None, header="Merge branch 'main' into feature"),
+        _pr_merge("m2", "2026-10-12T07:00:00Z", 0, None, header="Merge remote-tracking branch 'origin/main'"),
+        _pr_merge("m3", "2026-10-12T06:00:00Z", 0, None, header="Sync with upstream"),  # two parents, no PR header
+        _pr_merge("m4", "2026-10-12T05:00:00Z", 0, None, header="Merge pull request from fork", parents=1),  # no "#N from"
+    ]
+    assert fetch(FakeGithub(repos=_one_repo(), commits={"alpha": commits}), monkeypatch).items == []
+
+
+def test_bot_authored_pr_merge_dropped(monkeypatch):
+    commits = [
+        _pr_merge("m1", "2026-10-12T08:00:00Z", 9, "Bump lib", login="dependabot[bot]"),
+        _pr_merge("m2", "2026-10-12T07:00:00Z", 10, "Real change"),
+    ]
+    res = fetch(FakeGithub(repos=_one_repo(), commits={"alpha": commits}), monkeypatch)
+    assert res.items[0].snippet == "- PR #10: Real change"
+
+
+def _numbered(n, day="2026-10-12"):
+    # newest first, one commit a minute
+    return [_c(f"c{i}", f"{day}T{(i // 60):02d}:{(i % 60):02d}:00Z", f"commit {i}") for i in reversed(range(n))]
+
+
+def test_commits_paginated_across_pages(monkeypatch):
+    monkeypatch.setattr(github, "PER_PAGE", 4)
+    fake = FakeGithub(repos=_one_repo(), commits={})
+    all_commits = _numbered(10)
+
+    def pages(url, params=None, headers=None, timeout=None):
+        if url.endswith("/commits"):
+            fake.calls.append((url.removeprefix(github.API), dict(params), {}))
+            return Resp(body=all_commits[(params["page"] - 1) * 4 : params["page"] * 4])
+        return FakeGithub.__call__(fake, url, params, headers, timeout)
+
+    monkeypatch.setattr(requests, "get", pages)
+    res = run_fetcher(src(), SINCE)
+    assert res.ok and res.warnings == []
+    (item,) = res.items
+    assert item.title == "alpha: 10 commits on 2026-10-12"
+    pages_asked = [c[1]["page"] for c in fake.calls if c[0].endswith("/commits")]
+    assert pages_asked == [1, 2, 3]  # third page is short: stop
+    assert all(c[1]["per_page"] == 4 for c in fake.calls if c[0].endswith("/commits"))
+
+
+def test_commit_cap_hit_warns_and_truncates(monkeypatch):
+    monkeypatch.setattr(github, "PER_PAGE", 4)
+    all_commits = _numbered(20)
+    calls = []
+
+    def pages(url, params=None, headers=None, timeout=None):
+        if url.endswith("/commits"):
+            calls.append(params["page"])
+            return Resp(body=all_commits[(params["page"] - 1) * 4 : params["page"] * 4])
+        return Resp(body=_one_repo())
+
+    monkeypatch.setattr(requests, "get", pages)
+    res = run_fetcher(src(max_commits_per_repo=10), SINCE)
+    assert res.ok
+    assert calls == [1, 2, 3]  # 12 collected >= 10: stop, no page 4
+    (item,) = res.items
+    assert item.title == "alpha: 10 commits on 2026-10-12"
+    assert len(res.warnings) == 1 and "sassoftware/alpha" in res.warnings[0] and "max_commits_per_repo=10" in res.warnings[0]
+
+
+def test_commit_cap_not_hit_no_warning(monkeypatch):
+    monkeypatch.setattr(github, "PER_PAGE", 4)
+    res = fetch(FakeGithub(repos=_one_repo(), commits={"alpha": _numbered(3)}), monkeypatch, max_commits_per_repo=10)
+    assert res.warnings == []
+
+
+def test_default_max_commits_per_repo_is_300():
+    assert github.DEFAULT_MAX_COMMITS == 300

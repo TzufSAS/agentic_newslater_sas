@@ -61,24 +61,32 @@ jobs:
       # Chromium for SAS Communities. The browser download (~100 MB) is cached per Playwright
       # version; `playwright install` below still runs every time to add the OS libraries
       # (--with-deps), and is a no-op for the browser itself on a cache hit.
+      # Playwright is only needed by that one source, so these three steps are continue-on-error:
+      # a failed apt/browser install must not block the whole digest (Communities then fails on
+      # its own and shows up as an alert in the digest; the other sources still run).
       - name: Get Playwright version
         id: playwright
+        continue-on-error: true
         run: |
           set -euo pipefail
           version="$(awk '$0 == "name = \"playwright\"" { found = 1; next } found && /^version = / { gsub(/[^0-9.]/, "", $3); print $3; exit }' uv.lock)"
           if [ -z "$version" ]; then
-            echo "::error::Could not find the playwright version in uv.lock"
+            echo "::warning::Could not find the playwright version in uv.lock"
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Cache Playwright browsers
+        # Needs the version output; skipped (not errored) when the version step failed.
+        if: steps.playwright.outcome == 'success'
+        continue-on-error: true
         uses: actions/cache@v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
 
       - name: Install Playwright Chromium
+        continue-on-error: true
         run: uv run --frozen playwright install --with-deps chromium
 
       - name: Restore state

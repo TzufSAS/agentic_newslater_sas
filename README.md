@@ -14,10 +14,12 @@ Defined in `sources.yaml` (`enabled: false` or a commented entry = off):
 | `sas-communities` | SAS Communities Library (alert after 7 quiet days) | legacy scraper with headless Chromium (Playwright) |
 | `yt-sassoftware` | YouTube @SASSoftware | channel Atom feed |
 | `yt-sasusers` | YouTube @SASUsers | channel Atom feed |
-| `yt-davidweik` | YouTube @DavidWeik (alert after 45 quiet days) | channel Atom feed |
+| `yt-davidweik` | YouTube @DavidWeik (alert after 60 quiet days) | channel Atom feed |
+| `gh-sassoftware` | GitHub `sassoftware`: all public, non-archived, non-fork repos; one item per repo per complete UTC day; commit messages only (PR merge commits show as `PR #N: title`; bots and other merges dropped) | GitHub REST API (`GITHUB_TOKEN` optional) |
 
-Placeholders in `sources.yaml` for later: `sassoftware-github` (commits of selected
-`sassoftware` repos, type `github_org_commits`) and `viya-whats-new` (type `claude_extract`).
+"What's New in SAS Viya" was evaluated and is not used: documentation.sas.com serves a bot
+challenge and its robots.txt disallows unnamed crawlers. The `claude_extract` fetcher type
+(one Claude call reads a page) is available for future pages that have no feed.
 
 Running the Communities scraper locally needs the browser extra and Chromium (~100 MB):
 `uv sync --extra browser && uv run playwright install chromium`. Without them that one
