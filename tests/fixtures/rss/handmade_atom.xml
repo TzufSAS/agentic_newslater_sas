@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Handmade Atom</title>
+  <id>urn:uuid:60a76c80-d399-11d9-b93C-0003939e0af6</id>
+  <updated>2026-10-13T12:00:00Z</updated>
+  <entry>
+    <title>Atom entry with updated only</title>
+    <link rel="alternate" href="https://example.org/a/1/?utm_source=atom"/>
+    <id>urn:a1</id>
+    <updated>2026-10-11T08:00:00+02:00</updated>
+    <author><name>Grace Atom</name></author>
+    <category term="ml"/>
+    <summary type="html">&lt;p&gt;Summary with &lt;em&gt;markup&lt;/em&gt; &amp;amp; entity&lt;/p&gt;</summary>
+  </entry>
+  <entry>
+    <title>Atom entry with content, no date</title>
+    <link href="https://example.org/a/2"/>
+    <id>urn:a2</id>
+    <content type="html">&lt;p&gt;Body &lt;i&gt;text&lt;/i&gt;&lt;/p&gt;</content>
+  </entry>
+  <entry>
+    <title>Atom duplicate</title>
+    <link href="https://example.org/a/2/#top"/>
+    <id>urn:a2b</id>
+    <updated>2026-10-12T00:00:00Z</updated>
+  </entry>
+  <entry>
+    <title>Atom old</title>
+    <link href="https://example.org/a/old"/>
+    <id>urn:a3</id>
+    <published>2020-01-01T00:00:00Z</published>
+    <summary>old</summary>
+  </entry>
+</feed>

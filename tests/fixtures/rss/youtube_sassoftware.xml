@@ -1,0 +1,771 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/" xmlns="http://www.w3.org/2005/Atom">
+ <link rel="self" href="http://www.youtube.com/feeds/videos.xml?channel_id=UCtOiaxdcY_6RsRUpBg_2LoQ"/>
+ <id>yt:channel:tOiaxdcY_6RsRUpBg_2LoQ</id>
+ <yt:channelId>tOiaxdcY_6RsRUpBg_2LoQ</yt:channelId>
+ <title>SAS Software</title>
+ <link rel="alternate" href="https://www.youtube.com/channel/UCtOiaxdcY_6RsRUpBg_2LoQ"/>
+ <author>
+  <name>SAS Software</name>
+  <uri>https://www.youtube.com/channel/UCtOiaxdcY_6RsRUpBg_2LoQ</uri>
+ </author>
+ <published>2010-02-10T14:33:29+00:00</published>
+ <entry>
+  <id>yt:video:E64EGYVBSK0</id>
+  <yt:videoId>E64EGYVBSK0</yt:videoId>
+  <yt:channelId>UCtOiaxdcY_6RsRUpBg_2LoQ</yt:channelId>
+  <title>State of Nevada | Reducing SNAP Error Rates with AI | SAS Customers</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=E64EGYVBSK0"/>
+  <author>
+   <name>SAS Software</name>
+   <uri>https://www.youtube.com/channel/UCtOiaxdcY_6RsRUpBg_2LoQ</uri>
+  </author>
+  <published>2026-10-13T20:32:26+00:00</published>
+  <updated>2026-10-13T21:06:08+00:00</updated>
+  <media:group>
+   <media:title>State of Nevada | Reducing SNAP Error Rates with AI | SAS Customers</media:title>
+   <media:content url="https://www.youtube.com/v/E64EGYVBSK0?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+   <media:thumbnail url="https://i2.ytimg.com/vi/E64EGYVBSK0/hqdefault.jpg" width="480" height="360"/>
+   <media:description>Nevada’s Division of Social Services (DSS) deployed SAS' Payment Integrity for Food Assistance solution to help reduce SNAP payment errors, avoid potential federal penalties, and strengthen fraud detection as new federal rules take effect in 2027. Using AI and machine learning, the solution analyzes every active SNAP case, identifies those most likely to contain errors, and provides monthly risk scores so staff can prioritize reviews and corrective action.
+
+Although Nevada’s error rate has historically been below the national average, the state faced a potential $52 million penalty under the new 6% threshold. Early results have already uncovered approximately $900,000 in monthly overpayments, and DSS expects the combined use of advanced analytics and continuous income monitoring to lower its error rate by as much as two percentage points.
+
+Integrated into the agency’s ongoing workflow, the SAS solution will continuously improve its ability to distinguish administrative errors from intentional fraud, helping protect benefits for eligible families while ensuring compliance with federal requirements.
+
+Learn More about SAS Software
+◉ SAS Payment Integrity for Social Benefits – https://www.sas.com/en_us/software/payment-integrity-for-social-benefits.html
+◉ Blogs: SAS Payment Integrity for Food Assistance
+ – https://blogs.sas.com/content/tag/sas-payment-integrity-for-food-assistance/
+◉ Public Sector Analytics – https://www.sas.com/government
+◉ Contact Us – https://www.sas.com/contact
+
+
+SUBSCRIBE TO THE SAS SOFTWARE YOUTUBE CHANNEL #SASSoftware #SASCustomers
+https://www.youtube.com/SASSoftware?sub_confirmation=1
+
+ABOUT SAS
+SAS is a global leader in data and AI, helping organizations make confident decisions with AI they can trust. For decades, SAS has set the standard for delivering software that drives meaningful impact, incorporating deep industry expertise, transparency, and governance. SAS gives you THE POWER TO KNOW®.
+
+CONNECT WITH SAS
+SAS ► https://www.sas.com
+SAS Customer Support ► https://support.sas.com
+SAS Communities ► https://communities.sas.com
+SAS Analytics Explorers ► https://explorers.sas.com
+Facebook ► https://www.facebook.com/SASsoftware
+X ► https://www.twitter.com/SASsoftware
+LinkedIn ► https://www.linkedin.com/company/sas
+Blogs ► https://blogs.sas.com
+RSS ► https://www.sas.com/rss</media:description>
+   <media:community>
+    <media:starRating count="2" average="5.00" min="1" max="5"/>
+    <media:statistics views="69"/>
+   </media:community>
+  </media:group>
+ </entry>
+ <entry>
+  <id>yt:video:sXB-eE5XP-I</id>
+  <yt:videoId>sXB-eE5XP-I</yt:videoId>
+  <yt:channelId>UCtOiaxdcY_6RsRUpBg_2LoQ</yt:channelId>
+  <title>How fast can clinical trials be done safely?</title>
+  <link rel="alternate" href="https://www.youtube.com/shorts/sXB-eE5XP-I"/>
+  <author>
+   <name>SAS Software</name>
+   <uri>https://www.youtube.com/channel/UCtOiaxdcY_6RsRUpBg_2LoQ</uri>
+  </author>
+  <published>2026-10-09T13:00:01+00:00</published>
+  <updated>2026-10-09T13:00:06+00:00</updated>
+  <media:group>
+   <media:title>How fast can clinical trials be done safely?</media:title>
+   <media:content url="https://www.youtube.com/v/sXB-eE5XP-I?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+   <media:thumbnail url="https://i4.ytimg.com/vi/sXB-eE5XP-I/hqdefault.jpg" width="480" height="360"/>
+   <media:description>Clinical research teams face growing pressure from rising costs, increasing complexity and an explosion of data. So how do organizations move from today's fragmented processes to a more connected, intelligent future?
+
+On this episode of The Health Pulse, Dr. Mark Lambrecht, SAS’ Global Head of Health Care and Life Sciences Advisory, explores what clinical research could look like by 2030.
+
+Full episode: https://youtu.be/BBlFnfia9hU
+
+SUBSCRIBE TO THE SAS SOFTWARE YOUTUBE CHANNEL #SASSoftware #TheHealthPulse
+https://www.youtube.com/SASSoftware?sub_confirmation=1
+
+ABOUT SAS
+SAS is a global leader in data and AI, helping organizations make confident decisions with AI they can trust. For decades, SAS has set the standard for delivering software that drives meaningful impact, incorporating deep industry expertise, transparency, and governance. SAS gives you THE POWER TO KNOW®.
+
+CONNECT WITH SAS
+SAS ► https://www.sas.com
+SAS Customer Support ► https://support.sas.com
+SAS Communities ► https://communities.sas.com
+SAS Analytics Explorers ► https://explorers.sas.com
+Facebook ► https://www.facebook.com/SASsoftware
+X ► https://www.twitter.com/SASsoftware
+LinkedIn ► https://www.linkedin.com/company/sas
+Blogs ► https://blogs.sas.com
+RSS ► https://www.sas.com/rss</media:description>
+   <media:community>
+    <media:starRating count="0" average="0.00" min="1" max="5"/>
+    <media:statistics views="156"/>
+   </media:community>
+  </media:group>
+ </entry>
+ <entry>
+  <id>yt:video:P9OEhIsRx9k</id>
+  <yt:videoId>P9OEhIsRx9k</yt:videoId>
+  <yt:channelId>UCtOiaxdcY_6RsRUpBg_2LoQ</yt:channelId>
+  <title>Behind the SAS x Liverpool FC Interactive Experience</title>
+  <link rel="alternate" href="https://www.youtube.com/shorts/P9OEhIsRx9k"/>
+  <author>
+   <name>SAS Software</name>
+   <uri>https://www.youtube.com/channel/UCtOiaxdcY_6RsRUpBg_2LoQ</uri>
+  </author>
+  <published>2026-10-08T19:16:52+00:00</published>
+  <updated>2026-10-12T03:37:25+00:00</updated>
+  <media:group>
+   <media:title>Behind the SAS x Liverpool FC Interactive Experience</media:title>
+   <media:content url="https://www.youtube.com/v/P9OEhIsRx9k?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+   <media:thumbnail url="https://i1.ytimg.com/vi/P9OEhIsRx9k/hqdefault.jpg" width="480" height="360"/>
+   <media:description>POV: you show up for a Liverpool FC kit launch and end up getting your athletic skills analyzed by AI. 🔴👀🏀🤖  
+
+With Tash Dowie throwing down the challenge, fans competed for leaderboard glory while AI tracked every move in real time.</media:description>
+   <media:community>
+    <media:starRating count="2" average="5.00" min="1" max="5"/>
+    <media:statistics views="356"/>
+   </media:community>
+  </media:group>
+ </entry>
+ <entry>
+  <id>yt:video:owZZIF-isPk</id>
+  <yt:videoId>owZZIF-isPk</yt:videoId>
+  <yt:channelId>UCtOiaxdcY_6RsRUpBg_2LoQ</yt:channelId>
+  <title>Agentic AI, Synthetic Data &amp; Humans in the Lead</title>
+  <link rel="alternate" href="https://www.youtube.com/shorts/owZZIF-isPk"/>
+  <author>
+   <name>SAS Software</name>
+   <uri>https://www.youtube.com/channel/UCtOiaxdcY_6RsRUpBg_2LoQ</uri>
+  </author>
+  <published>2026-10-08T18:47:55+00:00</published>
+  <updated>2026-10-12T03:36:27+00:00</updated>
+  <media:group>
+   <media:title>Agentic AI, Synthetic Data &amp; Humans in the Lead</media:title>
+   <media:content url="https://www.youtube.com/v/owZZIF-isPk?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+   <media:thumbnail url="https://i4.ytimg.com/vi/owZZIF-isPk/hqdefault.jpg" width="480" height="360"/>
+   <media:description>In this special episode of Brewing Curiosity: Insurance Unfiltered, we tackle a hard truth facing the industry: AI investments have not paid off, but results are still expected.
+
+Watch this special episode of Brewing Curiosity: Insurance Unfiltered
+https://www.youtube.com/watch?v=rh2bilZUNWg&amp;list=PLVBcK_IpFVi-geMEpCBzUFbinfyo_X8Xi
+
+
+SUBSCRIBE TO THE SAS SOFTWARE YOUTUBE CHANNEL #SASSoftware
+https://www.youtube.com/SASSoftware?sub_confirmation=1
+
+ABOUT SAS
+SAS is a global leader in data and AI, helping organizations make confident decisions with AI they can trust. For decades, SAS has set the standard for delivering software that drives meaningful impact, incorporating deep industry expertise, transparency, and governance. SAS gives you THE POWER TO KNOW®.
+
+CONNECT WITH SAS
+SAS ► https://www.sas.com
+SAS Customer Support ► https://support.sas.com
+SAS Communities ► https://communities.sas.com
+SAS Analytics Explorers ► https://explorers.sas.com
+Facebook ► https://www.facebook.com/SASsoftware
+X ► https://www.twitter.com/SASsoftware
+LinkedIn ► https://www.linkedin.com/company/sas
+Blogs ► https://blogs.sas.com
+RSS ► https://www.sas.com/rss</media:description>
+   <media:community>
+    <media:starRating count="1" average="5.00" min="1" max="5"/>
+    <media:statistics views="242"/>
+   </media:community>
+  </media:group>
+ </entry>
+ <entry>
+  <id>yt:video:rh2bilZUNWg</id>
+  <yt:videoId>rh2bilZUNWg</yt:videoId>
+  <yt:channelId>UCtOiaxdcY_6RsRUpBg_2LoQ</yt:channelId>
+  <title>Insurance: Agentic AI, Synthetic Data &amp; Humans in the Lead</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=rh2bilZUNWg"/>
+  <author>
+   <name>SAS Software</name>
+   <uri>https://www.youtube.com/channel/UCtOiaxdcY_6RsRUpBg_2LoQ</uri>
+  </author>
+  <published>2026-10-08T18:42:31+00:00</published>
+  <updated>2026-10-12T03:37:15+00:00</updated>
+  <media:group>
+   <media:title>Insurance: Agentic AI, Synthetic Data &amp; Humans in the Lead</media:title>
+   <media:content url="https://www.youtube.com/v/rh2bilZUNWg?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+   <media:thumbnail url="https://i3.ytimg.com/vi/rh2bilZUNWg/hqdefault.jpg" width="480" height="360"/>
+   <media:description>In this special episode of Brewing Curiosity: Insurance Unfiltered, we tackle a hard truth facing the industry: AI investments have not paid off, but results are still expected.
+
+Recorded at SAS Innovate 2026, host Franklin Manchester speaks with Sri Raghavan, Principal, Head of Enterprise Strategy for Data, Analytics and AI Tech Partnerships at Amazon Web Services (AWS).
+ 
+Together, they explore three domains that will drive the industry's transformation: agentic AI, human-agent teams and synthetic data. They cover what each one is, how it works and what value it brings to insurers.
+ 
+Grounded in insights from the SAS-sponsored IDC Data &amp; AI Impact Report, this conversation makes one idea clear: people will matter. The insurance discipline still needs human expertise to unlock the promise of tomorrow's technology. The organizations that win won't simply buy more AI. They'll connect their data, decision and orchestration layers in a governed, intentional design.
+ 
+What you'll learn in this episode:
+• Why AI investments in insurance have struggled to deliver expected results
+• What agentic AI is and how it can add value across underwriting and claims
+• How human-agent teams keep people in the lead as AI scales
+• What synthetic data is and why it's a strategic advantage insurers can't ignore
+• Why unifying enterprise data is the starting point for AI success
+• How the data, decision and orchestration layers need to work together
+ 
+Featuring:
+Series Host: Franklin Manchester, Global Insurance Strategic Advisor, SAS
+Episode Expert Guest: Sri Raghavan, Principal, Head of Enterprise Strategy for Data, Analytics and AI Tech Partnerships, Amazon Web Services (AWS)
+ 
+Industry focus: Insurance
+
+Chapters:
+00:00 Introduction: Insurance Challenges and AI Promise
+00:57 Welcome and Episode Overview
+02:05 Meet Sri Raghavan, AWS
+03:09 What Insurers Are Talking About at SAS Innovate
+04:13 Agentic AI for Underwriting
+05:05 Why Data Quality Matters
+06:03 Humans in the Lead: The Future of Agentic AI
+07:18 The Three Layers of Agentic AI
+10:51 AI Orchestration and the Future Underwriter
+11:15 Synthetic Data: Why It Matters
+13:48 Four Key Takeaways for Insurers
+15:30 Closing Thoughts
+
+Key themes: Agentic AI, human-agent teams, synthetic data, data foundations, AI governance, trustworthy AI, AI ROI, underwriting, claims, insurance innovation
+
+View the other videos in this series here:
+https://www.youtube.com/playlist?list=PLVBcK_IpFVi-geMEpCBzUFbinfyo_X8Xi
+
+Learn More
+◉ Data &amp; AI Impact Report Hub – https://www.sas.com/gms/redirect.jsp?detail=PLN77754_1664519401
+◉ 5 steps to a Unified Insurance Decisioning Strategy – https://www.sas.com/gms/redirect.jsp?detail=PLN77754_343857826
+◉ Unleashing agentic AI and retrieval-augmented generation for insurance – https://www.sas.com/gms/redirect.jsp?detail=PLN77754_1990403658
+Source: IDC Data &amp; AI Impact Report: The Trust Imperative, sponsored by SAS
+ 
+ABOUT THE SERIES
+Brewing Curiosity: Insurance Unfiltered is a video series designed to deliver candid, high‑signal, practical conversations about how the insurance industry applies data and AI — without the fluff. Each episode is grounded in real insurance challenges and informed by research from the Data &amp; AI Impact Report: The Trust Imperative.
+
+SUBSCRIBE TO THE SAS SOFTWARE YOUTUBE CHANNEL #SASSoftware
+https://www.youtube.com/SASSoftware?sub_confirmation=1
+
+ABOUT SAS
+SAS is a global leader in data and AI, helping organizations make confident decisions with AI they can trust. For decades, SAS has set the standard for delivering software that drives meaningful impact, incorporating deep industry expertise, transparency, and governance. SAS gives you THE POWER TO KNOW®.
+
+CONNECT WITH SAS
+SAS ► https://www.sas.com
+SAS Customer Support ► https://support.sas.com
+SAS Communities ► https://communities.sas.com
+SAS Analytics Explorers ► https://explorers.sas.com
+Facebook ► https://www.facebook.com/SASsoftware
+X ► https://www.twitter.com/SASsoftware
+LinkedIn ► https://www.linkedin.com/company/sas
+Blogs ► https://blogs.sas.com
+RSS ► https://www.sas.com/rss</media:description>
+   <media:community>
+    <media:starRating count="3" average="5.00" min="1" max="5"/>
+    <media:statistics views="195"/>
+   </media:community>
+  </media:group>
+ </entry>
+ <entry>
+  <id>yt:video:8p86GHKQG00</id>
+  <yt:videoId>8p86GHKQG00</yt:videoId>
+  <yt:channelId>UCtOiaxdcY_6RsRUpBg_2LoQ</yt:channelId>
+  <title>What will to be AI's biggest impact in life sciences?</title>
+  <link rel="alternate" href="https://www.youtube.com/shorts/8p86GHKQG00"/>
+  <author>
+   <name>SAS Software</name>
+   <uri>https://www.youtube.com/channel/UCtOiaxdcY_6RsRUpBg_2LoQ</uri>
+  </author>
+  <published>2026-10-08T13:00:40+00:00</published>
+  <updated>2026-10-08T13:00:40+00:00</updated>
+  <media:group>
+   <media:title>What will to be AI's biggest impact in life sciences?</media:title>
+   <media:content url="https://www.youtube.com/v/8p86GHKQG00?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+   <media:thumbnail url="https://i1.ytimg.com/vi/8p86GHKQG00/hqdefault.jpg" width="480" height="360"/>
+   <media:description>Clinical research teams face growing pressure from rising costs, increasing complexity and an explosion of data. So how do organizations move from today's fragmented processes to a more connected, intelligent future?
+
+On this episode of The Health Pulse, Dr. Mark Lambrecht, SAS’ Global Head of Health Care and Life Sciences Advisory, explores what clinical research could look like by 2030.
+
+Full episode: https://youtu.be/BBlFnfia9hU
+
+SUBSCRIBE TO THE SAS SOFTWARE YOUTUBE CHANNEL #SASSoftware #TheHealthPulse
+https://www.youtube.com/SASSoftware?sub_confirmation=1
+
+ABOUT SAS
+SAS is a global leader in data and AI, helping organizations make confident decisions with AI they can trust. For decades, SAS has set the standard for delivering software that drives meaningful impact, incorporating deep industry expertise, transparency, and governance. SAS gives you THE POWER TO KNOW®.
+
+CONNECT WITH SAS
+SAS ► https://www.sas.com
+SAS Customer Support ► https://support.sas.com
+SAS Communities ► https://communities.sas.com
+SAS Analytics Explorers ► https://explorers.sas.com
+Facebook ► https://www.facebook.com/SASsoftware
+X ► https://www.twitter.com/SASsoftware
+LinkedIn ► https://www.linkedin.com/company/sas
+Blogs ► https://blogs.sas.com
+RSS ► https://www.sas.com/rss</media:description>
+   <media:community>
+    <media:starRating count="1" average="5.00" min="1" max="5"/>
+    <media:statistics views="86"/>
+   </media:community>
+  </media:group>
+ </entry>
+ <entry>
+  <id>yt:video:uMs1XdHQpSQ</id>
+  <yt:videoId>uMs1XdHQpSQ</yt:videoId>
+  <yt:channelId>UCtOiaxdcY_6RsRUpBg_2LoQ</yt:channelId>
+  <title>How do you not let a cancer diagnosis define you?</title>
+  <link rel="alternate" href="https://www.youtube.com/shorts/uMs1XdHQpSQ"/>
+  <author>
+   <name>SAS Software</name>
+   <uri>https://www.youtube.com/channel/UCtOiaxdcY_6RsRUpBg_2LoQ</uri>
+  </author>
+  <published>2026-10-08T13:00:29+00:00</published>
+  <updated>2026-10-12T03:37:58+00:00</updated>
+  <media:group>
+   <media:title>How do you not let a cancer diagnosis define you?</media:title>
+   <media:content url="https://www.youtube.com/v/uMs1XdHQpSQ?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+   <media:thumbnail url="https://i2.ytimg.com/vi/uMs1XdHQpSQ/hqdefault.jpg" width="480" height="360"/>
+   <media:description>What changes when patients become true partners in cancer research?
+
+On this episode of The Health Pulse, health care and pharma leader Steve Clark shares his journey from being diagnosed with Stage 4 colorectal cancer 13 years ago to becoming a patient advocate and research co-investigator.
+
+Full episode: https://youtu.be/7gfjx6bCOgI
+
+SUBSCRIBE TO THE SAS SOFTWARE YOUTUBE CHANNEL #SASSoftware #TheHealthPulse
+https://www.youtube.com/SASSoftware?sub_confirmation=1
+
+ABOUT SAS
+SAS is a global leader in data and AI, helping organizations make confident decisions with AI they can trust. For decades, SAS has set the standard for delivering software that drives meaningful impact, incorporating deep industry expertise, transparency, and governance. SAS gives you THE POWER TO KNOW®.
+
+CONNECT WITH SAS
+SAS ► https://www.sas.com
+SAS Customer Support ► https://support.sas.com
+SAS Communities ► https://communities.sas.com
+SAS Analytics Explorers ► https://explorers.sas.com
+Facebook ► https://www.facebook.com/SASsoftware
+X ► https://www.twitter.com/SASsoftware
+LinkedIn ► https://www.linkedin.com/company/sas
+Blogs ► https://blogs.sas.com
+RSS ► https://www.sas.com/rss</media:description>
+   <media:community>
+    <media:starRating count="0" average="0.00" min="1" max="5"/>
+    <media:statistics views="108"/>
+   </media:community>
+  </media:group>
+ </entry>
+ <entry>
+  <id>yt:video:U39tLmX_C4A</id>
+  <yt:videoId>U39tLmX_C4A</yt:videoId>
+  <yt:channelId>UCtOiaxdcY_6RsRUpBg_2LoQ</yt:channelId>
+  <title>How long did the doctor tell you you had to live?</title>
+  <link rel="alternate" href="https://www.youtube.com/shorts/U39tLmX_C4A"/>
+  <author>
+   <name>SAS Software</name>
+   <uri>https://www.youtube.com/channel/UCtOiaxdcY_6RsRUpBg_2LoQ</uri>
+  </author>
+  <published>2026-10-07T13:00:26+00:00</published>
+  <updated>2026-10-07T13:00:31+00:00</updated>
+  <media:group>
+   <media:title>How long did the doctor tell you you had to live?</media:title>
+   <media:content url="https://www.youtube.com/v/U39tLmX_C4A?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+   <media:thumbnail url="https://i2.ytimg.com/vi/U39tLmX_C4A/hqdefault.jpg" width="480" height="360"/>
+   <media:description>What changes when patients become true partners in cancer research?
+
+On this episode of The Health Pulse, health care and pharma leader Steve Clark shares his journey from being diagnosed with Stage 4 colorectal cancer 13 years ago to becoming a patient advocate and research co-investigator.
+
+Full episode: https://youtu.be/7gfjx6bCOgI
+
+SUBSCRIBE TO THE SAS SOFTWARE YOUTUBE CHANNEL #SASSoftware #TheHealthPulse
+https://www.youtube.com/SASSoftware?sub_confirmation=1
+
+ABOUT SAS
+SAS is a global leader in data and AI, helping organizations make confident decisions with AI they can trust. For decades, SAS has set the standard for delivering software that drives meaningful impact, incorporating deep industry expertise, transparency, and governance. SAS gives you THE POWER TO KNOW®.
+
+CONNECT WITH SAS
+SAS ► https://www.sas.com
+SAS Customer Support ► https://support.sas.com
+SAS Communities ► https://communities.sas.com
+SAS Analytics Explorers ► https://explorers.sas.com
+Facebook ► https://www.facebook.com/SASsoftware
+X ► https://www.twitter.com/SASsoftware
+LinkedIn ► https://www.linkedin.com/company/sas
+Blogs ► https://blogs.sas.com
+RSS ► https://www.sas.com/rss</media:description>
+   <media:community>
+    <media:starRating count="1" average="5.00" min="1" max="5"/>
+    <media:statistics views="32"/>
+   </media:community>
+  </media:group>
+ </entry>
+ <entry>
+  <id>yt:video:oSnWVR_d3kQ</id>
+  <yt:videoId>oSnWVR_d3kQ</yt:videoId>
+  <yt:channelId>UCtOiaxdcY_6RsRUpBg_2LoQ</yt:channelId>
+  <title>What's holding technology back from helping patients?</title>
+  <link rel="alternate" href="https://www.youtube.com/shorts/oSnWVR_d3kQ"/>
+  <author>
+   <name>SAS Software</name>
+   <uri>https://www.youtube.com/channel/UCtOiaxdcY_6RsRUpBg_2LoQ</uri>
+  </author>
+  <published>2026-10-07T13:00:18+00:00</published>
+  <updated>2026-10-07T13:00:20+00:00</updated>
+  <media:group>
+   <media:title>What's holding technology back from helping patients?</media:title>
+   <media:content url="https://www.youtube.com/v/oSnWVR_d3kQ?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+   <media:thumbnail url="https://i4.ytimg.com/vi/oSnWVR_d3kQ/hqdefault.jpg" width="480" height="360"/>
+   <media:description>Clinical research teams face growing pressure from rising costs, increasing complexity and an explosion of data. So how do organizations move from today's fragmented processes to a more connected, intelligent future?
+
+On this episode of The Health Pulse, Dr. Mark Lambrecht, SAS’ Global Head of Health Care and Life Sciences Advisory, explores what clinical research could look like by 2030.
+
+Full episode: https://youtu.be/BBlFnfia9hU
+
+SUBSCRIBE TO THE SAS SOFTWARE YOUTUBE CHANNEL #SASSoftware #TheHealthPulse
+https://www.youtube.com/SASSoftware?sub_confirmation=1
+
+ABOUT SAS
+SAS is a global leader in data and AI, helping organizations make confident decisions with AI they can trust. For decades, SAS has set the standard for delivering software that drives meaningful impact, incorporating deep industry expertise, transparency, and governance. SAS gives you THE POWER TO KNOW®.
+
+CONNECT WITH SAS
+SAS ► https://www.sas.com
+SAS Customer Support ► https://support.sas.com
+SAS Communities ► https://communities.sas.com
+SAS Analytics Explorers ► https://explorers.sas.com
+Facebook ► https://www.facebook.com/SASsoftware
+X ► https://www.twitter.com/SASsoftware
+LinkedIn ► https://www.linkedin.com/company/sas
+Blogs ► https://blogs.sas.com
+RSS ► https://www.sas.com/rss</media:description>
+   <media:community>
+    <media:starRating count="1" average="5.00" min="1" max="5"/>
+    <media:statistics views="103"/>
+   </media:community>
+  </media:group>
+ </entry>
+ <entry>
+  <id>yt:video:BBlFnfia9hU</id>
+  <yt:videoId>BBlFnfia9hU</yt:videoId>
+  <yt:channelId>UCtOiaxdcY_6RsRUpBg_2LoQ</yt:channelId>
+  <title>S7E8 | AI and the Fast Track to Smarter Clinical Trials | The Health Pulse Podcast</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=BBlFnfia9hU"/>
+  <author>
+   <name>SAS Software</name>
+   <uri>https://www.youtube.com/channel/UCtOiaxdcY_6RsRUpBg_2LoQ</uri>
+  </author>
+  <published>2026-10-07T09:00:02+00:00</published>
+  <updated>2026-10-07T09:00:02+00:00</updated>
+  <media:group>
+   <media:title>S7E8 | AI and the Fast Track to Smarter Clinical Trials | The Health Pulse Podcast</media:title>
+   <media:content url="https://www.youtube.com/v/BBlFnfia9hU?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+   <media:thumbnail url="https://i3.ytimg.com/vi/BBlFnfia9hU/hqdefault.jpg" width="480" height="360"/>
+   <media:description>Clinical research teams face growing pressure from rising costs, increasing complexity and an explosion of data. So how do organizations move from today's fragmented processes to a more connected, intelligent future?
+
+On this episode of The Health Pulse, Dr. Mark Lambrecht, SAS’ Global Head of Health Care and Life Sciences Advisory, explores what clinical research could look like by 2030. He paints a picture of a future where AI agents help analyze data, draft submissions and streamline workflows while humans remain firmly in control. You'll hear why organizations should focus on their biggest bottlenecks first and how overnight AI-driven workflows could improve productivity. Dr. Lambrecht also explains why successful innovation depends as much on people and change management as it does on technology.
+
+From practical steps organizations can take today to bold predictions about tomorrow, this conversation offers a grounded look at the role of AI in clinical research. Learn how AI can help bring treatments to patients faster while keeping people at the center of the process.
+
+Topic Outline
+00:00 – Welcome
+01:02 – Clinical Trial Challenges
+02:58 – The 2030 Clinical Trial
+06:29 – Overnight AI Workflows
+08:21 – Operationalizing AI Innovation
+11:21 – AI Readiness
+19:49 – AI’s Next Frontier
+
+Additional resources 
+◉ Health care industry page on SAS.com – https://sas.com/healthcare
+◉ Life sciences industry page on SAS.com – https://www.sas.com/lifesciences
+◉ The Health Pulse Podcast – https://www.sas.com/thehealthpulse
+
+Disclaimer: All presentations represent the opinions of the presenter and do not represent the position or the opinion of SAS.
+
+
+SUBSCRIBE TO THE SAS SOFTWARE YOUTUBE CHANNEL #SASSoftware #TheHealthPulse
+https://www.youtube.com/SASSoftware?sub_confirmation=1
+
+ABOUT SAS
+SAS is a global leader in data and AI, helping organizations make confident decisions with AI they can trust. For decades, SAS has set the standard for delivering software that drives meaningful impact, incorporating deep industry expertise, transparency, and governance. SAS gives you THE POWER TO KNOW®.
+
+CONNECT WITH SAS
+SAS ► https://www.sas.com
+SAS Customer Support ► https://support.sas.com
+SAS Communities ► https://communities.sas.com
+SAS Analytics Explorers ► https://explorers.sas.com
+Facebook ► https://www.facebook.com/SASsoftware
+X ► https://www.twitter.com/SASsoftware
+LinkedIn ► https://www.linkedin.com/company/sas
+Blogs ► https://blogs.sas.com
+RSS ► https://www.sas.com/rss</media:description>
+   <media:community>
+    <media:starRating count="11" average="5.00" min="1" max="5"/>
+    <media:statistics views="254"/>
+   </media:community>
+  </media:group>
+ </entry>
+ <entry>
+  <id>yt:video:C490G6FHY1w</id>
+  <yt:videoId>C490G6FHY1w</yt:videoId>
+  <yt:channelId>UCtOiaxdcY_6RsRUpBg_2LoQ</yt:channelId>
+  <title>AI Adoption in Banking Is Evolving</title>
+  <link rel="alternate" href="https://www.youtube.com/shorts/C490G6FHY1w"/>
+  <author>
+   <name>SAS Software</name>
+   <uri>https://www.youtube.com/channel/UCtOiaxdcY_6RsRUpBg_2LoQ</uri>
+  </author>
+  <published>2026-10-06T13:32:21+00:00</published>
+  <updated>2026-10-06T13:32:26+00:00</updated>
+  <media:group>
+   <media:title>AI Adoption in Banking Is Evolving</media:title>
+   <media:content url="https://www.youtube.com/v/C490G6FHY1w?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+   <media:thumbnail url="https://i4.ytimg.com/vi/C490G6FHY1w/hqdefault.jpg" width="480" height="360"/>
+   <media:description>In Episode 4 of Brewing Curiosity: Banking Unfiltered, we explore one of the most important questions facing financial institutions as AI capabilities continue to advance: Just because AI can do more of the work, should it?
+
+Watch episode 4 of Brewing Curiosity: Banking Unfiltered
+https://www.youtube.com/watch?v=RTftmtBZgp0&amp;list=PLVBcK_IpFVi9G8QoP7xEGMgbtONZx5uTS
+
+
+SUBSCRIBE TO THE SAS SOFTWARE YOUTUBE CHANNEL #SASSoftware
+https://www.youtube.com/SASSoftware?sub_confirmation=1
+
+ABOUT SAS
+SAS is a global leader in data and AI, helping organizations make confident decisions with AI they can trust. For decades, SAS has set the standard for delivering software that drives meaningful impact, incorporating deep industry expertise, transparency, and governance. SAS gives you THE POWER TO KNOW®.
+
+CONNECT WITH SAS
+SAS ► https://www.sas.com
+SAS Customer Support ► https://support.sas.com
+SAS Communities ► https://communities.sas.com
+SAS Analytics Explorers ► https://explorers.sas.com
+Facebook ► https://www.facebook.com/SASsoftware
+X ► https://www.twitter.com/SASsoftware
+LinkedIn ► https://www.linkedin.com/company/sas
+Blogs ► https://blogs.sas.com
+RSS ► https://www.sas.com/rss</media:description>
+   <media:community>
+    <media:starRating count="0" average="0.00" min="1" max="5"/>
+    <media:statistics views="46"/>
+   </media:community>
+  </media:group>
+ </entry>
+ <entry>
+  <id>yt:video:2ghKgphGVJU</id>
+  <yt:videoId>2ghKgphGVJU</yt:videoId>
+  <yt:channelId>UCtOiaxdcY_6RsRUpBg_2LoQ</yt:channelId>
+  <title>Natural Language Processing in Insurance</title>
+  <link rel="alternate" href="https://www.youtube.com/shorts/2ghKgphGVJU"/>
+  <author>
+   <name>SAS Software</name>
+   <uri>https://www.youtube.com/channel/UCtOiaxdcY_6RsRUpBg_2LoQ</uri>
+  </author>
+  <published>2026-10-06T13:32:12+00:00</published>
+  <updated>2026-10-10T06:50:32+00:00</updated>
+  <media:group>
+   <media:title>Natural Language Processing in Insurance</media:title>
+   <media:content url="https://www.youtube.com/v/2ghKgphGVJU?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+   <media:thumbnail url="https://i3.ytimg.com/vi/2ghKgphGVJU/hqdefault.jpg" width="480" height="360"/>
+   <media:description>In Episode 4 of Brewing Curiosity: Insurance Unfiltered, we examine one of the biggest questions facing insurers as generative AI adoption accelerates: Are organizations trusting large language models more than they should?
+
+Watch episode 4 of Brewing Curiosity: Insurance Unfiltered
+https://www.youtube.com/watch?v=EslqkxubuB0&amp;list=PLVBcK_IpFVi-geMEpCBzUFbinfyo_X8Xi
+
+
+SUBSCRIBE TO THE SAS SOFTWARE YOUTUBE CHANNEL #SASSoftware
+https://www.youtube.com/SASSoftware?sub_confirmation=1
+
+ABOUT SAS
+SAS is a global leader in data and AI, helping organizations make confident decisions with AI they can trust. For decades, SAS has set the standard for delivering software that drives meaningful impact, incorporating deep industry expertise, transparency, and governance. SAS gives you THE POWER TO KNOW®.
+
+CONNECT WITH SAS
+SAS ► https://www.sas.com
+SAS Customer Support ► https://support.sas.com
+SAS Communities ► https://communities.sas.com
+SAS Analytics Explorers ► https://explorers.sas.com
+Facebook ► https://www.facebook.com/SASsoftware
+X ► https://www.twitter.com/SASsoftware
+LinkedIn ► https://www.linkedin.com/company/sas
+Blogs ► https://blogs.sas.com
+RSS ► https://www.sas.com/rss</media:description>
+   <media:community>
+    <media:starRating count="4" average="5.00" min="1" max="5"/>
+    <media:statistics views="177"/>
+   </media:community>
+  </media:group>
+ </entry>
+ <entry>
+  <id>yt:video:dcrzykXXzD0</id>
+  <yt:videoId>dcrzykXXzD0</yt:videoId>
+  <yt:channelId>UCtOiaxdcY_6RsRUpBg_2LoQ</yt:channelId>
+  <title>When a Doctor Says You Have Months to Live</title>
+  <link rel="alternate" href="https://www.youtube.com/shorts/dcrzykXXzD0"/>
+  <author>
+   <name>SAS Software</name>
+   <uri>https://www.youtube.com/channel/UCtOiaxdcY_6RsRUpBg_2LoQ</uri>
+  </author>
+  <published>2026-10-06T13:00:21+00:00</published>
+  <updated>2026-10-06T13:00:25+00:00</updated>
+  <media:group>
+   <media:title>When a Doctor Says You Have Months to Live</media:title>
+   <media:content url="https://www.youtube.com/v/dcrzykXXzD0?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+   <media:thumbnail url="https://i1.ytimg.com/vi/dcrzykXXzD0/hqdefault.jpg" width="480" height="360"/>
+   <media:description>What changes when patients become true partners in cancer research?
+
+On this episode of The Health Pulse, health care and pharma leader Steve Clark shares his journey from being diagnosed with Stage 4 colorectal cancer 13 years ago to becoming a patient advocate and research co-investigator.
+
+Full episode: https://youtu.be/7gfjx6bCOgI
+
+SUBSCRIBE TO THE SAS SOFTWARE YOUTUBE CHANNEL #SASSoftware #TheHealthPulse
+https://www.youtube.com/SASSoftware?sub_confirmation=1
+
+ABOUT SAS
+SAS is a global leader in data and AI, helping organizations make confident decisions with AI they can trust. For decades, SAS has set the standard for delivering software that drives meaningful impact, incorporating deep industry expertise, transparency, and governance. SAS gives you THE POWER TO KNOW®.
+
+CONNECT WITH SAS
+SAS ► https://www.sas.com
+SAS Customer Support ► https://support.sas.com
+SAS Communities ► https://communities.sas.com
+SAS Analytics Explorers ► https://explorers.sas.com
+Facebook ► https://www.facebook.com/SASsoftware
+X ► https://www.twitter.com/SASsoftware
+LinkedIn ► https://www.linkedin.com/company/sas
+Blogs ► https://blogs.sas.com
+RSS ► https://www.sas.com/rss</media:description>
+   <media:community>
+    <media:starRating count="0" average="0.00" min="1" max="5"/>
+    <media:statistics views="59"/>
+   </media:community>
+  </media:group>
+ </entry>
+ <entry>
+  <id>yt:video:-301uvbw9Kw</id>
+  <yt:videoId>-301uvbw9Kw</yt:videoId>
+  <yt:channelId>UCtOiaxdcY_6RsRUpBg_2LoQ</yt:channelId>
+  <title>When AI Takes the Wheel: Debating the Promise of an Autonomous Future</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=-301uvbw9Kw"/>
+  <author>
+   <name>SAS Software</name>
+   <uri>https://www.youtube.com/channel/UCtOiaxdcY_6RsRUpBg_2LoQ</uri>
+  </author>
+  <published>2026-10-05T19:34:56+00:00</published>
+  <updated>2026-10-09T09:32:00+00:00</updated>
+  <media:group>
+   <media:title>When AI Takes the Wheel: Debating the Promise of an Autonomous Future</media:title>
+   <media:content url="https://www.youtube.com/v/-301uvbw9Kw?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+   <media:thumbnail url="https://i2.ytimg.com/vi/-301uvbw9Kw/hqdefault.jpg" width="480" height="360"/>
+   <media:description>As organizations accelerate AI adoption, they are increasingly asking customers, employees and stakeholders to trust automated systems. But confidence in those systems is not always keeping pace. In this conversation, experts discuss how organizations can build trust, keep people at the center of decision-making, and create sustainable business value in an AI-driven world. 
+
+Featured speakers: 
+Reid Blackman, CEO, Virtue; author of The Ethical Nightmare Challenge 
+Marinela Profi, Global AI Strategist, SAS 
+Amy Webb, CEO, Future Today Strategy Group 
+Nicholas Thompson, CEO, The Atlantic 
+
+This session was sponsored and produced by SAS and reflects the perspectives shared by the featured participants, independent of The Atlantic's editorial team.  
+
+Recorded at The Atlantic Festival 2026. 
+
+Learn more: https://www.sas.com/ai-impact 
+
+Questions answered in this video 
+- Is AI moving faster than public trust? 
+- Can businesses scale AI without losing user trust? 
+- Does responsible AI slow innovation or enable it? 
+- Why should organizations govern autonomous AI systems? 
+- Why do AI projects fail to deliver business value? 
+- What separates AI leaders from AI laggards? 
+- How can organizations build trustworthy AI at scale? 
+- How can leaders balance AI innovation with accountability? 
+- What makes users trust AI systems? 
+- Why is trust becoming the defining challenge of AI adoption? 
+- Can organizations become AI leaders without strong governance? 
+- Why do trustworthy AI leaders achieve better business outcomes? 
+- How do organizations move from AI experimentation to real impact? 
+- What will distinguish successful AI organizations over the next decade? 
+
+Chapters
+00:00 Introduction
+02:12 Why AI Trust Is Declining
+04:34 Trustworthy AI and Business ROI
+05:19 What Makes People Trust AI?
+09:42 Why AI Agents Need the Right Data
+11:49 Turning Responsible AI Principles Into Action
+18:32 The Risks of Autonomous AI Agents
+19:50 Why AI Governance Enables Innovation
+21:20 How Businesses Should Approach AI
+25:32 Moving Beyond AI Fear and FOMO
+28:13 Start With the Business Problem, Not AI
+30:47 Avoiding AI Cognitive Offloading
+35:32 Could AI Make Trust Less Important?
+40:19 Where Should Businesses Delegate Authority to AI?
+
+
+SUBSCRIBE TO THE SAS SOFTWARE YOUTUBE CHANNEL #SASSoftware
+https://www.youtube.com/SASSoftware?sub_confirmation=1
+
+ABOUT SAS
+SAS is a global leader in data and AI, helping organizations make confident decisions with AI they can trust. For decades, SAS has set the standard for delivering software that drives meaningful impact, incorporating deep industry expertise, transparency, and governance. SAS gives you THE POWER TO KNOW®.
+
+CONNECT WITH SAS
+SAS ► https://www.sas.com
+SAS Customer Support ► https://support.sas.com
+SAS Communities ► https://communities.sas.com
+SAS Analytics Explorers ► https://explorers.sas.com
+Facebook ► https://www.facebook.com/SASsoftware
+X ► https://www.twitter.com/SASsoftware
+LinkedIn ► https://www.linkedin.com/company/sas
+Blogs ► https://blogs.sas.com
+RSS ► https://www.sas.com/rss</media:description>
+   <media:community>
+    <media:starRating count="5" average="5.00" min="1" max="5"/>
+    <media:statistics views="333"/>
+   </media:community>
+  </media:group>
+ </entry>
+ <entry>
+  <id>yt:video:u4h0XZBHfhs</id>
+  <yt:videoId>u4h0XZBHfhs</yt:videoId>
+  <yt:channelId>UCtOiaxdcY_6RsRUpBg_2LoQ</yt:channelId>
+  <title>Banking With Trust: Reimagined Through AI | SAS</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=u4h0XZBHfhs"/>
+  <author>
+   <name>SAS Software</name>
+   <uri>https://www.youtube.com/channel/UCtOiaxdcY_6RsRUpBg_2LoQ</uri>
+  </author>
+  <published>2026-10-02T16:28:07+00:00</published>
+  <updated>2026-10-06T20:16:19+00:00</updated>
+  <media:group>
+   <media:title>Banking With Trust: Reimagined Through AI | SAS</media:title>
+   <media:content url="https://www.youtube.com/v/u4h0XZBHfhs?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+   <media:thumbnail url="https://i2.ytimg.com/vi/u4h0XZBHfhs/hqdefault.jpg" width="480" height="360"/>
+   <media:description>Trust is the foundation of banking. See how leading financial institutions use SAS for data, AI and analytics to make smarter decisions, manage risk, improve customer experiences and drive sustainable growth while keeping trust at the center.
+
+Learn how banks are transforming risk management, fraud detection, anti-money laundering (AML) financial crime prevention, regulatory compliance, governance and customer engagement through trusted data, intelligent decisioning and responsible innovation. This is banking where technology serves people, drives progress and helps create stronger outcomes for customers, businesses and communities.
+
+SAS provides AI-powered, industry-specific solutions that help banks turn data into action, strengthen resilience, accelerate innovation, improve operational efficiency and deliver long-term value in an increasingly complex world.
+
+Additional Resources
+◉ SAS Banking Analytics – https://www.sas.com/banking
+◉ Brewing Curiosity: Banking Unfiltered Playlist – https://www.youtube.com/playlist?list=PLVBcK_IpFVi9G8QoP7xEGMgbtONZx5uTS
+◉ Data &amp; AI Impact Report – https://www.sas.com/en_us/gc/data-and-ai-impact-report.html?utm_source=other&amp;utm_campaign=-global&amp;utm_source=other&amp;utm_campaign=non-non-global&amp;utm_source=other&amp;utm_campaign=non-non-global
+◉ Agentic AI for Banking with SAS Viya MCP Server and Claude Cowork – https://www.youtube.com/watch?v=DqTXug8YJy4
+
+
+SUBSCRIBE TO THE SAS SOFTWARE YOUTUBE CHANNEL #SASSoftware
+https://www.youtube.com/SASSoftware?sub_confirmation=1
+
+ABOUT SAS
+SAS is a global leader in data and AI, helping organizations make confident decisions with AI they can trust. For decades, SAS has set the standard for delivering software that drives meaningful impact, incorporating deep industry expertise, transparency, and governance. SAS gives you THE POWER TO KNOW®.
+
+CONNECT WITH SAS
+SAS ► https://www.sas.com
+SAS Customer Support ► https://support.sas.com
+SAS Communities ► https://communities.sas.com
+SAS Analytics Explorers ► https://explorers.sas.com
+Facebook ► https://www.facebook.com/SASsoftware
+X ► https://www.twitter.com/SASsoftware
+LinkedIn ► https://www.linkedin.com/company/sas
+Blogs ► https://blogs.sas.com
+RSS ► https://www.sas.com/rss</media:description>
+   <media:community>
+    <media:starRating count="2" average="5.00" min="1" max="5"/>
+    <media:statistics views="215"/>
+   </media:community>
+  </media:group>
+ </entry>
+</feed>
