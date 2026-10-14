@@ -1,0 +1,43 @@
+SAS DIGEST - {{ day_label }}
+{{ "=" * 72 }}
+{% if alerts %}
+
+!! {{ alerts|length }} SOURCE {{ "ISSUE" if alerts|length == 1 else "ISSUES" }}
+{% for a in alerts %}
+{% set line %}{{ a.headline }}{% if a.detail %}: {{ a.detail }}{% endif %}{% endset %}
+{{ ("* " ~ line) | wrap("") }}
+{% endfor %}
+{% endif %}
+{% if not sections %}
+
+Nothing new today.
+{% if skipped %}{{ skipped }} {{ "item was" if skipped == 1 else "items were" }} found, but none looked worth your time.
+{% endif %}
+All is quiet across {{ sources_checked }} {{ "source" if sources_checked == 1 else "sources" }}.
+{% endif %}
+{% for s in sections %}
+
+{{ ("* " if s.accent else "") ~ s.title|upper }}
+{{ "-" * 72 }}
+{% for it in s.items %}
+
+{{ it.title | wrap("") }}
+{% if it.meta %}
+{{ it.meta | wrap("  ") }}
+{% endif %}
+{% if it.description %}
+{{ it.description | wrap("  ") }}
+{% endif %}
+{% if it.reason %}
+{{ ("Why it matters: " ~ it.reason) | wrap("  ") }}
+{% endif %}
+{% if it.url %}
+{{ it.url }}
+{% endif %}
+{% endfor %}
+{% endfor %}
+
+{{ "-" * 72 }}
+{{ sources_checked }} {{ "source" if sources_checked == 1 else "sources" }} checked | {{ shown }} {{ "item" if shown == 1 else "items" }}
+{% if enriched %}Descriptions written by Claude{% else %}Not yet summarized (no Claude step yet){% endif %}
+
