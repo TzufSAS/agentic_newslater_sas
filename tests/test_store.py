@@ -264,22 +264,22 @@ def meta(s: Store, key: str) -> str | None:
     return row["value"] if row else None
 
 
-def test_new_db_is_v3_with_deliveries_and_canon_version(store):
-    assert SCHEMA_VERSION == 3
-    assert meta(store, "schema_version") == "3"
+def test_new_db_is_v4_with_deliveries_and_canon_version(store):
+    assert SCHEMA_VERSION == 4
+    assert meta(store, "schema_version") == "4"
     assert meta(store, "canon_version") == str(CANON_VERSION)
     tables = {r[0] for r in store._conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert "deliveries" in tables
 
 
-def test_migrates_v1_db_to_v3(tmp_path):
+def test_migrates_v1_db_to_v4(tmp_path):
     path = tmp_path / "v1.db"
     conn = sqlite3.connect(path)
     conn.executescript(V1_SCHEMA)
     conn.close()
 
     with Store(path) as s:
-        assert meta(s, "schema_version") == "3"
+        assert meta(s, "schema_version") == "4"
         assert meta(s, "canon_version") == str(CANON_VERSION)
         # v1 items survive and are simply undelivered
         assert [i.url for i in s.undelivered_items("me", day(-1))] == ["https://example.com/old"]
@@ -287,7 +287,7 @@ def test_migrates_v1_db_to_v3(tmp_path):
         assert s.mark_delivered("me", r, ["https://example.com/old"], day(1)) == 1
         assert s.undelivered_items("me", day(-1)) == []
     with Store(path) as s:  # reopening a migrated DB is a no-op
-        assert meta(s, "schema_version") == "3"
+        assert meta(s, "schema_version") == "4"
         assert s.undelivered_items("me", day(-1)) == []
 
 
@@ -419,7 +419,7 @@ UPDATE meta SET value = '2' WHERE key = 'schema_version';
 """
 
 
-def test_migrates_v2_db_to_v3(tmp_path, caplog):
+def test_migrates_v2_db_to_v4(tmp_path, caplog):
     import logging
 
     from digest.store import Enrichment, Score
@@ -432,7 +432,7 @@ def test_migrates_v2_db_to_v3(tmp_path, caplog):
     with caplog.at_level(logging.INFO):
         s = Store(path)
     with s:
-        assert meta(s, "schema_version") == "3"
+        assert meta(s, "schema_version") == "4"
         assert "from v2 to v3" in caplog.text
         # the existing delivery survives and counts as shown
         row = s._conn.execute("SELECT shown FROM deliveries WHERE item_url = 'https://example.com/delivered'").fetchone()
@@ -445,7 +445,7 @@ def test_migrates_v2_db_to_v3(tmp_path, caplog):
         )
         assert s.get_scores("me", ["https://example.com/old"])["https://example.com/old"].score == 2
     with Store(path) as s:  # reopening is a no-op
-        assert meta(s, "schema_version") == "3"
+        assert meta(s, "schema_version") == "4"
         assert s.get_enrichment(["https://example.com/old"])["https://example.com/old"].description == "D"
 
 

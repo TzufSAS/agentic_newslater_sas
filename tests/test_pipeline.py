@@ -14,6 +14,11 @@ MARKER = "SNIPPET-MARKER-9f3a7c"
 SEEN_SINCE: dict[str, list[datetime]] = {}
 
 
+class OkSender:
+    def send(self, subject, html, text, recipients):
+        return "<ok@example.com>"
+
+
 class FixedFetcher:
     type = "test-pipeline-fixed"
 
@@ -58,14 +63,16 @@ def go(tmp_path, sources, now, store=None, **kw):
     kw.setdefault("log_path", tmp_path / "logs" / "runs.jsonl")
     kw.setdefault("profile_id", "me")
     if store is None:
-        with Store(tmp_path / "t.db") as s:
+        with Store(tmp_path / "t.db", kind="dry-run") as s:
             return run_pipeline(sources, s, now, tmp_path / "out", **kw)
     return run_pipeline(sources, store, now, tmp_path / "out", **kw)
 
 
 @pytest.fixture
 def store(tmp_path):
-    with Store(tmp_path / "t.db") as s:
+    # These tests model the dry-run DB (dry runs mark deliveries there); live-DB and
+    # send/preview behaviour is in test_modes.py.
+    with Store(tmp_path / "t.db", kind="dry-run") as s:
         yield s
 
 
@@ -345,12 +352,13 @@ def test_only_run_does_not_move_other_sources(tmp_path, store, scripted):
 
 def test_dry_runs_do_not_move_real_window(tmp_path, store, scripted):
     scripted["a"] = ["ok"]
-    go(tmp_path, [ssrc("a")], T0, store, dry_run=False)
-    go(tmp_path, [ssrc("a")], T0 + timedelta(days=3), store, dry_run=True)
-    go(tmp_path, [ssrc("a")], T0 + timedelta(days=5), store, dry_run=False)
+    real = dict(mode="send", sender=OkSender(), recipients=["me@example.com"])
+    go(tmp_path, [ssrc("a")], T0, store, **real)
+    go(tmp_path, [ssrc("a")], T0 + timedelta(days=3), store, mode="dry-run")
+    go(tmp_path, [ssrc("a")], T0 + timedelta(days=5), store, **real)
     assert SEEN_SINCE["a"][-1] == T0 - timedelta(days=1)
     # a dry run itself does see dry runs (a dry-run DB only has those)
-    go(tmp_path, [ssrc("a")], T0 + timedelta(days=6), store, dry_run=True)
+    go(tmp_path, [ssrc("a")], T0 + timedelta(days=6), store, mode="dry-run")
     assert SEEN_SINCE["a"][-1] == T0 + timedelta(days=5) - timedelta(days=1)
 
 

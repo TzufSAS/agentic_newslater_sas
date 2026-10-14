@@ -1,4 +1,13 @@
-"""One digest run: fetch every source, store new items, enrich them with Claude, compose, log."""
+"""One digest run: fetch every source, store new items, enrich them with Claude, compose,
+deliver (per mode), log.
+
+Modes:
+  * ``dry-run``: files only. Items are marked delivered only in a ``dry-run`` DB
+    (``Store.db_kind``); a dry run against a live DB marks nothing.
+  * ``preview``: emails the digest with a "[Preview] " subject; marks nothing.
+  * ``send``: emails the digest, then records the send and marks items delivered in one
+    transaction. If the send fails the run is "failed" and nothing is marked.
+"""
 from __future__ import annotations
 
 import json
@@ -6,6 +15,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -15,7 +25,8 @@ from digest.compose import render, subject as make_subject
 from digest.models import Digest, DigestItem, SourceAlert
 from digest.registry import Profile
 from digest.sources.base import RawItem, SourceConfig, run_fetcher
-from digest.store import Enrichment, Score, Store
+from digest.send import Sender
+from digest.store import RUN_MODES, Enrichment, Score, SendRecord, Store
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +40,7 @@ DELIVERY_MAX_AGE = timedelta(days=7)
 MAX_SHOWN = 10
 ENRICHMENT_ALERT_ID = "claude"
 ENRICHMENT_ALERT_NAME = "Claude summaries"
+PREVIEW_PREFIX = "[Preview] "
 
 
 @dataclass
@@ -54,7 +66,10 @@ class RunReport:
     items_new: int  # items in this digest (not yet delivered to the profile)
     alerts: list[SourceAlert]
     stats: dict = field(default_factory=dict)
-    error: str | None = None  # set when composing / writing the digest failed
+    error: str | None = None  # set when composing / writing / sending the digest failed
+    mode: str = "dry-run"
+    send: dict | None = None  # what went out (preview/send modes), see stats["send"]
+    marked_delivered: int = 0  # deliveries recorded by this run
 
 
 def _truncate(text: str | None, limit: int = ERROR_DETAIL_MAX) -> str:
@@ -221,7 +236,9 @@ def run_pipeline(
     *,
     profile_id: str,
     tz: str = "Asia/Jerusalem",
-    dry_run: bool = True,
+    mode: str = "dry-run",
+    sender: Sender | None = None,
+    recipients: Sequence[str] = (),
     log_path: str | Path | None = DEFAULT_LOG_PATH,
     source_names: dict[str, str] | None = None,
     enrichment: EnrichOptions | None = None,
@@ -237,10 +254,18 @@ def run_pipeline(
     source, and marked delivered. Otherwise items are enriched with Claude (only those not
     enriched and scored before), at most MAX_SHOWN are shown, and items Claude could not
     enrich stay undelivered so a later run enriches them.
+
+    ``mode`` decides what happens once the files are written (see the module docstring);
+    ``preview`` and ``send`` need ``sender`` and ``recipients``.
     """
+    if mode not in RUN_MODES:
+        raise ValueError(f"mode must be one of {sorted(RUN_MODES)}, got {mode!r}")
+    if mode != "dry-run" and (sender is None or not recipients):
+        raise ValueError(f"mode {mode!r} needs a sender and at least one recipient")
+    dry_run = mode == "dry-run"
     out_dir = Path(out_dir)
     t_start = time.monotonic()
-    run_id = store.start_run(now, dry_run=dry_run)
+    run_id = store.start_run(now, dry_run=dry_run, mode=mode)
     names = {**(source_names or {}), **{s.id: s.name for s in sources}}
 
     alerts: list[SourceAlert] = []
@@ -312,6 +337,9 @@ def run_pipeline(
     n_shown = 0
     enrich_stats: dict | None = None
     error: str | None = None
+    html = text = ""
+    deliver: list[str] = []
+    shown_urls: list[str] | None = None
     try:
         pending = store.undelivered_items(profile_id, now - DELIVERY_MAX_AGE)
         # Only the fields of DigestItem reach the digest. RawItem.snippet is untrusted and
@@ -353,15 +381,55 @@ def run_pipeline(
         out_dir.mkdir(parents=True, exist_ok=True)
         html_path.write_text(html, encoding="utf-8")
         text_path.write_text(text, encoding="utf-8")
-
-        # Items count as delivered only once the digest exists. M4: move this to after a
-        # successful SMTP send, so a failed send leaves them for the next run.
-        delivered_at = now + timedelta(seconds=time.monotonic() - t_start)
-        store.mark_delivered(profile_id, run_id, deliver, delivered_at, shown_urls=shown_urls)
     except Exception as e:  # noqa: BLE001
         logger.exception("building the digest failed; items stay undelivered for the next run")
         error = f"{type(e).__name__}: {e}"
         n_shown = 0
+
+    def _elapsed_now() -> datetime:
+        return now + timedelta(seconds=time.monotonic() - t_start)
+
+    send_info: dict | None = None
+    n_marked = 0
+    if error is None:
+        # Items count as delivered only once the digest exists and, for real runs, only
+        # after the email went out. A failure here leaves them for the next run.
+        try:
+            if mode == "dry-run":
+                if store.db_kind == "dry-run":
+                    n_marked = store.mark_delivered(profile_id, run_id, deliver, _elapsed_now(),
+                                                    shown_urls=shown_urls)
+                else:
+                    logger.info("dry run against a live database: no items are marked delivered")
+            else:
+                mail_subject = (PREVIEW_PREFIX + subject) if mode == "preview" else subject
+                try:
+                    message_id = sender.send(mail_subject, html, text, list(recipients))
+                except Exception as e:  # noqa: BLE001
+                    # SmtpSender errors are already scrubbed of the password.
+                    raise RuntimeError(f"sending failed: {type(e).__name__}: {e}") from None
+                sent_at = _elapsed_now()
+                send_info = {
+                    "kind": mode,
+                    "message_id": message_id,
+                    "recipients": len(recipients),
+                    "sent_at": sent_at.isoformat(),
+                    "subject": mail_subject,
+                }
+                record = SendRecord(run_id, profile_id, mode, sent_at, message_id, len(recipients), mail_subject)
+                try:
+                    if mode == "send":
+                        n_marked = store.record_send_and_deliver(record, deliver, sent_at, shown_urls=shown_urls)
+                    else:
+                        store.record_send(record)
+                except Exception as e:  # noqa: BLE001
+                    raise RuntimeError(
+                        f"email {message_id} was sent but recording it failed: {type(e).__name__}: {e}"
+                    ) from e
+                logger.info("%s sent to %d recipient(s): %s", mode, len(recipients), message_id)
+        except Exception as e:  # noqa: BLE001
+            logger.error("delivering the digest failed; items stay undelivered: %s", e)
+            error = str(e)
 
     if error is not None or (sources and n_failed == len(sources)):
         status = "failed"
@@ -377,6 +445,9 @@ def run_pipeline(
         "items_inserted": n_inserted,
         "alerts": [{"source_id": a.source_id, "kind": a.kind, "detail": a.detail} for a in alerts],
         "duration_s": round(elapsed, 3),
+        "mode": mode,
+        "send": send_info,
+        "marked_delivered": n_marked,
     }
     if enrich_stats is not None:
         stats["enrichment"] = enrich_stats
@@ -394,6 +465,8 @@ def run_pipeline(
                 "finished_at": finished_at.isoformat(),
                 "status": status,
                 "dry_run": dry_run,
+                "mode": mode,
+                "send": send_info,
                 "profile_id": profile_id,
                 "subject": subject,
                 "stats": stats,
@@ -420,4 +493,7 @@ def run_pipeline(
         alerts=alerts,
         stats=stats,
         error=error,
+        mode=mode,
+        send=send_info,
+        marked_delivered=n_marked,
     )

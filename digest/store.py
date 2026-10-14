@@ -23,9 +23,13 @@ from digest.urls import CANON_VERSION
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 RUN_STATUSES = frozenset({"ok", "partial", "failed"})
+RUN_MODES = frozenset({"dry-run", "preview", "send"})
+SEND_KINDS = frozenset({"preview", "send"})
+DB_KINDS = frozenset({"dry-run", "live"})
+DRY_RUN_DB_NAME = "dry-run.db"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -110,6 +114,40 @@ CREATE TABLE IF NOT EXISTS item_scores (
 );
 """
 
+# Added in schema v4 (sending). Same one-transaction rule as v3. ``runs.mode`` is the CLI
+# mode; runs from before v4 were all dry runs or (never shipped) unsent real runs.
+_V4 = """
+ALTER TABLE runs ADD COLUMN mode TEXT
+    CHECK (mode IS NULL OR mode IN ('dry-run', 'preview', 'send'));
+UPDATE runs SET mode = CASE WHEN dry_run = 1 THEN 'dry-run' ELSE 'send' END;
+
+CREATE TABLE IF NOT EXISTS sends (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id           INTEGER NOT NULL REFERENCES runs(id),
+    profile_id       TEXT NOT NULL,
+    kind             TEXT NOT NULL CHECK (kind IN ('preview', 'send')),
+    sent_at          TEXT NOT NULL,
+    message_id       TEXT NOT NULL,
+    recipients_count INTEGER NOT NULL,
+    subject          TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_sends_profile_kind_sent ON sends(profile_id, kind, sent_at);
+"""
+
+
+@dataclass(frozen=True)
+class SendRecord:
+    """One email that went out: the real digest (``send``) or a ``preview``."""
+
+    run_id: int
+    profile_id: str
+    kind: str  # preview | send
+    sent_at: datetime
+    message_id: str
+    recipients_count: int
+    subject: str
+
 
 @dataclass(frozen=True)
 class Enrichment:
@@ -158,8 +196,15 @@ def _from_db(value: str | None) -> datetime | None:
 
 
 class Store:
-    def __init__(self, path: str | Path):
+    """``kind`` ("dry-run" or "live") is written to ``meta.db_kind`` when the DB is created.
+    An existing DB without it gets ``dry-run`` iff its file name is ``dry-run.db``, else
+    ``live``. Dry runs mark deliveries only in a ``dry-run`` DB (see digest.pipeline)."""
+
+    def __init__(self, path: str | Path, kind: str | None = None):
+        if kind is not None and kind not in DB_KINDS:
+            raise ValueError(f"kind must be one of {sorted(DB_KINDS)}, got {kind!r}")
         path_str = str(path)
+        self.path = path_str
         if path_str != ":memory:":
             Path(path_str).parent.mkdir(parents=True, exist_ok=True)
         # isolation_level=None: autocommit; multi-statement writes use _tx() explicitly.
@@ -167,14 +212,16 @@ class Store:
         self._conn.row_factory = sqlite3.Row
         try:
             self._conn.execute("PRAGMA foreign_keys = ON")
-            self._init_schema()
+            created = self._init_schema()
+            self.db_kind = self._init_db_kind(kind if created else None)
         except Exception:
             self._conn.close()
             raise
 
     # -- lifecycle ---------------------------------------------------------
 
-    def _init_schema(self) -> None:
+    def _init_schema(self) -> bool:
+        """Create or migrate the schema. Returns True when the DB was new."""
         self._conn.executescript(_SCHEMA)
         row = self._conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
         if row is None:
@@ -200,7 +247,29 @@ class Store:
             )
             if row is not None:
                 logger.info("migrated database schema from v%d to v3", version)
+        if version < 4:
+            # v3 -> v4: runs.mode + sends.
+            self._conn.executescript(
+                "BEGIN;\n" + _V4 + "\nUPDATE meta SET value = '4' WHERE key = 'schema_version';\nCOMMIT;"
+            )
+            if row is not None:
+                logger.info("migrated database schema from v%d to v4", version)
         self._record_canon_version()
+        return row is None
+
+    def _init_db_kind(self, kind_for_new_db: str | None) -> str:
+        row = self._conn.execute("SELECT value FROM meta WHERE key = 'db_kind'").fetchone()
+        if row is not None:
+            if row["value"] not in DB_KINDS:
+                raise RuntimeError(f"unknown db_kind {row['value']!r} in {self.path}")
+            return row["value"]
+        if kind_for_new_db is not None:
+            kind = kind_for_new_db
+        else:
+            # New DB without an explicit kind, or a DB from before db_kind existed.
+            kind = "dry-run" if Path(self.path).name == DRY_RUN_DB_NAME else "live"
+        self._conn.execute("INSERT INTO meta(key, value) VALUES ('db_kind', ?)", (kind,))
+        return kind
 
     def _record_canon_version(self) -> None:
         """Remember which canonicalization rules produced the stored item URLs.
@@ -242,10 +311,18 @@ class Store:
 
     # -- runs --------------------------------------------------------------
 
-    def start_run(self, started_at: datetime, dry_run: bool) -> int:
+    def start_run(self, started_at: datetime, dry_run: bool, mode: str | None = None) -> int:
+        """``mode`` defaults to "dry-run" / "send" from ``dry_run``. Only "dry-run" runs have
+        ``dry_run = 1``; previews fetch for real and count for source windows."""
+        if mode is None:
+            mode = "dry-run" if dry_run else "send"
+        if mode not in RUN_MODES:
+            raise ValueError(f"mode must be one of {sorted(RUN_MODES)}, got {mode!r}")
+        if bool(dry_run) != (mode == "dry-run"):
+            raise ValueError(f"dry_run={dry_run!r} does not match mode {mode!r}")
         cur = self._conn.execute(
-            "INSERT INTO runs(started_at, dry_run) VALUES (?, ?)",
-            (_to_db(started_at, "started_at"), int(bool(dry_run))),
+            "INSERT INTO runs(started_at, dry_run, mode) VALUES (?, ?, ?)",
+            (_to_db(started_at, "started_at"), int(bool(dry_run)), mode),
         )
         return int(cur.lastrowid)
 
@@ -348,18 +425,80 @@ class Store:
         ``shown = 0``. With ``shown_urls=None`` every url counts as shown.
         Already-delivered urls keep their original delivery row.
         """
+        with self._tx() as conn:
+            return self._insert_deliveries(conn, profile_id, run_id, urls, delivered_at, shown_urls)
+
+    @staticmethod
+    def _insert_deliveries(
+        conn: sqlite3.Connection,
+        profile_id: str,
+        run_id: int,
+        urls: Iterable[str],
+        delivered_at: datetime,
+        shown_urls: Iterable[str] | None,
+    ) -> int:
         at = _to_db(delivered_at, "delivered_at")
         shown = None if shown_urls is None else set(shown_urls)
         n = 0
-        with self._tx() as conn:
-            for url in urls:
-                cur = conn.execute(
-                    "INSERT OR IGNORE INTO deliveries(profile_id, item_url, run_id, delivered_at, shown) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    (profile_id, url, run_id, at, int(shown is None or url in shown)),
-                )
-                n += cur.rowcount
+        for url in urls:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO deliveries(profile_id, item_url, run_id, delivered_at, shown) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (profile_id, url, run_id, at, int(shown is None or url in shown)),
+            )
+            n += cur.rowcount
         return n
+
+    def record_send_and_deliver(
+        self,
+        send: SendRecord,
+        urls: Iterable[str],
+        delivered_at: datetime,
+        shown_urls: Iterable[str] | None = None,
+    ) -> int:
+        """After a successful real send: record it and mark ``urls`` delivered, atomically.
+
+        Returns how many deliveries were new (see ``mark_delivered``).
+        """
+        if send.kind != "send":
+            raise ValueError("record_send_and_deliver is only for kind='send'; use record_send")
+        with self._tx() as conn:
+            self._insert_send(conn, send)
+            return self._insert_deliveries(conn, send.profile_id, send.run_id, urls, delivered_at, shown_urls)
+
+    def record_send(self, send: SendRecord) -> None:
+        """Record an email without delivering anything (previews)."""
+        with self._tx() as conn:
+            self._insert_send(conn, send)
+
+    @staticmethod
+    def _insert_send(conn: sqlite3.Connection, send: SendRecord) -> None:
+        if send.kind not in SEND_KINDS:
+            raise ValueError(f"kind must be one of {sorted(SEND_KINDS)}, got {send.kind!r}")
+        conn.execute(
+            "INSERT INTO sends(run_id, profile_id, kind, sent_at, message_id, recipients_count, subject) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (send.run_id, send.profile_id, send.kind, _to_db(send.sent_at, "sent_at"),
+             send.message_id, int(send.recipients_count), send.subject),
+        )
+
+    def last_sent_at(self, profile_id: str, kind: str = "send") -> datetime | None:
+        """When the newest email of ``kind`` went to ``profile_id`` (None if never)."""
+        row = self._conn.execute(
+            "SELECT MAX(sent_at) AS t FROM sends WHERE profile_id = ? AND kind = ?", (profile_id, kind)
+        ).fetchone()
+        return _from_db(row["t"])
+
+    def sends(self, profile_id: str | None = None) -> list[SendRecord]:
+        rows = self._conn.execute(
+            "SELECT * FROM sends" + (" WHERE profile_id = ?" if profile_id else "") + " ORDER BY id",
+            (profile_id,) if profile_id else (),
+        ).fetchall()
+        return [
+            SendRecord(r["run_id"], r["profile_id"], r["kind"], _from_db(r["sent_at"]), r["message_id"],
+                       r["recipients_count"], r["subject"])
+            for r in rows
+        ]
 
     # -- enrichment ----------------------------------------------------------
 

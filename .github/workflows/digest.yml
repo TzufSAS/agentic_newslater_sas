@@ -1,0 +1,189 @@
+name: Daily digest
+
+# Schedule: two crons, both in UTC (GitHub cron has no time zones).
+#   04:15 UTC = 07:15 IDT (summer, UTC+3)  /  06:15 IST (winter, UTC+2)
+#   05:15 UTC = 08:15 IDT                  /  07:15 IST
+# The scheduled run uses `--if-due`, which skips (exit 0, no fetching, no Claude call) when it
+# is before 06:45 in Asia/Jerusalem or when today's digest was already sent. So in summer
+# the 04:15 run sends and the 05:15 run is a no-op (or a retry if the first one failed); in
+# winter the 04:15 run is too early and the 05:15 run sends. Either way the digest arrives
+# ~07:15-07:20 local (scheduled runs often start a few minutes late), at most once a day.
+on:
+  schedule:
+    - cron: "15 4 * * *"
+    - cron: "15 5 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "preview = email a [Preview] copy, mark nothing; send = the real digest (marks items delivered); dry-run = files only"
+        type: choice
+        options: [preview, send, dry-run]
+        default: preview
+      bootstrap:
+        description: "Allow starting with a NEW empty database when the 'state' branch does not exist (first run only)"
+        type: boolean
+        default: false
+
+# Never run two digests at once (cron + manual, or two crons): a second run waits for the
+# first, including its state push, and then sees the updated state.
+concurrency:
+  group: digest
+  cancel-in-progress: false
+
+permissions:
+  contents: write # push the SQLite DB to the `state` branch
+
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      STATE_BRANCH: state
+      # "scheduled" = send with --if-due; otherwise the manual choice.
+      MODE: ${{ github.event_name == 'schedule' && 'scheduled' || inputs.mode }}
+      BOOTSTRAP: ${{ github.event_name == 'workflow_dispatch' && inputs.bootstrap && 'true' || 'false' }}
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+
+      - name: Set up uv
+        # setup-uv no longer publishes floating major tags after v7; pinned to the v10.3.0 commit.
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      # SAS Communities (sources.yaml: sas-communities, disabled) needs a headless browser.
+      # When it is enabled, change the step above to `uv sync --frozen --extra browser` and add:
+      # - name: Install Playwright Chromium
+      #   run: uv run --frozen playwright install --with-deps chromium
+
+      - name: Restore state
+        id: restore
+        run: |
+          set -euo pipefail
+          mkdir -p data logs out
+          if [ "$BOOTSTRAP" = "true" ] && [ "$MODE" = "dry-run" ]; then
+            echo "::error::Bootstrap with mode=preview (or send), not dry-run: a database created by a dry run is a dry-run database and can never send."
+            exit 1
+          fi
+          set +e
+          git ls-remote --exit-code --heads origin "refs/heads/$STATE_BRANCH" > /dev/null
+          rc=$?
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            git fetch --no-tags --depth=1 origin "+refs/heads/$STATE_BRANCH:refs/remotes/origin/$STATE_BRANCH"
+            ref="refs/remotes/origin/$STATE_BRANCH"
+            if ! git cat-file -e "$ref:digest.db" 2> /dev/null; then
+              echo "::error::The '$STATE_BRANCH' branch has no digest.db. Refusing to start with an empty database; see README (Operations > Recovering lost state)."
+              exit 1
+            fi
+            git cat-file blob "$ref:digest.db" > data/digest.db
+            if git cat-file -e "$ref:runs.jsonl" 2> /dev/null; then
+              git cat-file blob "$ref:runs.jsonl" > logs/runs.jsonl
+            fi
+            echo "Restored state from $STATE_BRANCH @ $(git rev-parse --short "$ref") ($(wc -c < data/digest.db | tr -d " ") bytes)"
+            echo "require_db=--require-db" >> "$GITHUB_OUTPUT"
+          elif [ "$rc" -eq 2 ]; then
+            if [ "$BOOTSTRAP" != "true" ]; then
+              echo "::error::No '$STATE_BRANCH' branch, so there is no database to restore. Refusing to start fresh: an empty database would re-send old items and forget source health. For the very first run, start this workflow manually with mode=preview and bootstrap=true."
+              exit 1
+            fi
+            echo "::warning::No '$STATE_BRANCH' branch: bootstrapping a new, empty database."
+            echo "require_db=" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Could not check origin for the '$STATE_BRANCH' branch (git ls-remote exit code $rc)."
+            exit 1
+          fi
+
+      - name: Run digest
+        env:
+          REQUIRE_DB: ${{ steps.restore.outputs.require_db }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          DIGEST_MODEL: ${{ vars.DIGEST_MODEL || 'claude-haiku-5-5' }}
+          SMTP_SERVER: ${{ secrets.SMTP_SERVER }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          EMAIL_USERNAME: ${{ secrets.EMAIL_USERNAME }}
+          EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
+          EMAIL_RECIPIENTS: ${{ secrets.EMAIL_RECIPIENTS }}
+          LOG_LEVEL: INFO
+        run: |
+          set -euo pipefail
+          args=(run --db data/digest.db --log logs/runs.jsonl --out out)
+          case "$MODE" in
+            scheduled) args+=(--if-due) ;;
+            send) ;;
+            preview) args+=(--preview) ;;
+            dry-run) args+=(--dry-run) ;; # against the restored live DB: marks nothing
+            *) echo "::error::Unknown mode '$MODE'"; exit 1 ;;
+          esac
+          if [ -n "$REQUIRE_DB" ]; then
+            args+=("$REQUIRE_DB")
+          fi
+          echo "Mode: $MODE -> python -m digest ${args[*]}"
+          uv run --frozen python -m digest "${args[@]}"
+
+      # Runs even if the digest step failed (a failed send still fetched and enriched items,
+      # and the run history matters), but only when the restore step succeeded, so a broken
+      # or missing restore can never overwrite the saved state.
+      - name: Save state
+        if: always() && steps.restore.outcome == 'success'
+        run: |
+          set -euo pipefail
+          if [ ! -s data/digest.db ]; then
+            echo "No data/digest.db (the run stopped before creating it); nothing to save."
+            exit 0
+          fi
+          # Opening the DB rolls back an interrupted transaction (hot journal) before the copy;
+          # never publish a database that fails its integrity check.
+          uv run --frozen python -c "import sqlite3, sys; c = sqlite3.connect('data/digest.db'); r = c.execute('PRAGMA integrity_check').fetchone()[0]; c.close(); sys.exit(0 if r == 'ok' else 'integrity check failed: ' + r)"
+
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          wt="$RUNNER_TEMP/state-worktree"
+          if git rev-parse --verify --quiet "refs/remotes/origin/$STATE_BRANCH" > /dev/null; then
+            base="$(git rev-parse "refs/remotes/origin/$STATE_BRANCH")"
+            git worktree add --detach "$wt" "$base"
+          else
+            # Bootstrap: an orphan branch that only ever holds digest.db and runs.jsonl.
+            base=""
+            git worktree add --detach "$wt" HEAD
+            git -C "$wt" checkout --quiet --orphan "$STATE_BRANCH"
+            git -C "$wt" rm -r -f --quiet .
+          fi
+          cp data/digest.db "$wt/digest.db"
+          if [ -f logs/runs.jsonl ]; then
+            cp logs/runs.jsonl "$wt/runs.jsonl"
+          fi
+          git -C "$wt" add -A
+          if [ -n "$base" ] && git -C "$wt" diff --cached --quiet; then
+            echo "State unchanged; nothing to push."
+            exit 0
+          fi
+          msg="state: run $GITHUB_RUN_ID ($MODE, $(date -u +%Y-%m-%dT%H:%MZ))"
+          git -C "$wt" commit --quiet -m "$msg"
+          # --force-with-lease against the tip we restored from (empty = branch must not exist).
+          if git -C "$wt" push --force-with-lease="refs/heads/$STATE_BRANCH:$base" origin "HEAD:refs/heads/$STATE_BRANCH"; then
+            exit 0
+          fi
+          # Should not happen thanks to the concurrency group. Retry once without a rebase:
+          # put this run's files on top of the current remote tip and push with a new lease.
+          echo "::warning::Push to '$STATE_BRANCH' was rejected; retrying once on top of the current remote tip."
+          git fetch --no-tags --depth=1 origin "+refs/heads/$STATE_BRANCH:refs/remotes/origin/$STATE_BRANCH"
+          tip="$(git rev-parse "refs/remotes/origin/$STATE_BRANCH")"
+          commit="$(git -C "$wt" commit-tree "HEAD^{tree}" -p "$tip" -m "$msg (retry)")"
+          git -C "$wt" push --force-with-lease="refs/heads/$STATE_BRANCH:$tip" origin "$commit:refs/heads/$STATE_BRANCH"
+
+      - name: Upload digest files and run log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: digest-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            out/
+            logs/runs.jsonl
+          retention-days: 14
+          if-no-files-found: ignore
