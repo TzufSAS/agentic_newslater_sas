@@ -1,13 +1,14 @@
 name: Daily digest
 
-# Schedule: two crons, both in UTC (GitHub cron has no time zones).
+# Timing. The primary trigger is EXTERNAL: a cron service calls the GitHub API at 07:10
+# Asia/Jerusalem with mode=scheduled (see README > Operations > Daily trigger). GitHub's own
+# cron is only a backup: on this repo it has started 4-8 hours late (Oct 2026).
+# mode=scheduled and the crons both run `send --if-due`, which skips (exit 0, no fetching,
+# no Claude call) before 06:45 Asia/Jerusalem or when today's digest was already sent, so
+# whichever trigger fires first sends and the rest are no-ops: at most one digest a day.
+# Backup crons (UTC; GitHub cron has no time zones):
 #   04:15 UTC = 07:15 IDT (summer, UTC+3)  /  06:15 IST (winter, UTC+2)
 #   05:15 UTC = 08:15 IDT                  /  07:15 IST
-# The scheduled run uses `--if-due`, which skips (exit 0, no fetching, no Claude call) when it
-# is before 06:45 in Asia/Jerusalem or when today's digest was already sent. So in summer
-# the 04:15 run sends and the 05:15 run is a no-op (or a retry if the first one failed); in
-# winter the 04:15 run is too early and the 05:15 run sends. Either way the digest arrives
-# ~07:15-07:20 local (scheduled runs often start a few minutes late), at most once a day.
 on:
   schedule:
     - cron: "15 4 * * *"
@@ -15,9 +16,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "preview = email a [Preview] copy, mark nothing; send = the real digest (marks items delivered); dry-run = files only"
+        description: "scheduled = daily send if due (used by the external trigger); preview = email a [Preview] copy, mark nothing; send = the real digest now (marks items delivered); dry-run = files only"
         type: choice
-        options: [preview, send, dry-run]
+        options: [preview, send, dry-run, scheduled]
         default: preview
       bootstrap:
         description: "Allow starting with a NEW empty database when the 'state' branch does not exist (first run only)"

@@ -78,12 +78,30 @@ marks nothing, and creates the orphan `state` branch with `digest.db` and `runs.
 Check the email. From the next morning the schedule sends the real digest. (Bootstrap
 with `mode=dry-run` is refused: a DB created by a dry run can never send.)
 
+### Daily trigger (external cron)
+
+GitHub's own cron starts this repo's runs hours late (4–8 h observed in Oct 2026), so the
+daily run is started by an external scheduler that calls the GitHub API at **07:10
+Asia/Jerusalem**. Manually started runs (`workflow_dispatch`) begin within seconds.
+
+1. Create a fine-grained personal access token: GitHub → Settings → Developer settings →
+   Fine-grained tokens. Resource owner `TzufSAS`, repository access *only*
+   `agentic_newslater_sas`, permission **Actions: Read and write**, nothing else. Note its
+   expiry date: the trigger stops working when it expires.
+2. In the scheduler (e.g. cron-job.org), create a job: daily 07:10, time zone
+   Asia/Jerusalem, enable failure notifications, and this request:
+   - `POST https://api.github.com/repos/TzufSAS/agentic_newslater_sas/actions/workflows/digest.yml/dispatches`
+   - headers: `Authorization: Bearer <token>`, `Accept: application/vnd.github+json`,
+     `X-GitHub-Api-Version: 2022-11-28`
+   - body: `{"ref":"main","inputs":{"mode":"scheduled"}}`
+   - success is HTTP **204**.
+
 ### Daily behavior
 
-- Crons at 04:15 and 05:15 UTC, both running `run --if-due`. Summer (IDT): the 04:15 run
-  sends at ~07:15 and the 05:15 run is a no-op. Winter (IST): the 04:15 run is too early
-  (06:15), the 05:15 run sends at ~07:15. If the first attempt fails in summer, the 05:15
-  run retries; in winter there is no same-day retry and the items come in tomorrow's digest.
+- The external trigger (07:10) and the backup GitHub crons (04:15 and 05:15 UTC) all run
+  `run --if-due`, which skips before 06:45 local or once today's digest was sent. Whichever
+  starts first after 06:45 sends; the rest are no-ops. If the 07:10 run fails, a late
+  backup cron retries the same day.
 - Each run restores `data/digest.db` and `logs/runs.jsonl` from the `state` branch, runs,
   then commits both back to `state` (even when the run failed). A missing `state` branch
   fails the run loudly instead of starting fresh.
