@@ -12,3 +12,7 @@ nohup.out
 out/
 *.db
 *.log
+
+# Digest pipeline state and logs
+data/
+logs/
