@@ -180,6 +180,8 @@ def _alert_view(a: SourceAlert) -> dict[str, str]:
     detail = _clean(a.detail)
     if a.kind == "failed":
         headline = f"Could not fetch {name}"
+    elif a.kind == "degraded":
+        headline = f"{name} partly failed"
     else:
         headline = f"{name} has gone quiet"
     return {"kind": a.kind, "headline": headline, "detail": detail}

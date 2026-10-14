@@ -152,6 +152,23 @@ def test_nothing_new_with_alerts_failed_vs_silent():
     assert pos(html, "Flaky Blog") < pos(html, "Nothing new today.")
 
 
+def test_degraded_alert_wording():
+    alerts = [
+        SourceAlert("b", "SAS Blogs", "degraded", "3 of 40 requests failed: https://blogs.sas.com/x"),
+        SourceAlert("f", "Flaky Blog", "failed", "HTTPError: 503"),
+    ]
+    html, text = render(digest([item("a")], alerts))
+    flat_text = " ".join(text.split())  # the text version wraps long alert lines
+    assert "* SAS Blogs partly failed: 3 of 40 requests failed: https://blogs.sas.com/x" in flat_text
+    assert "SAS Blogs partly failed</strong>: 3 of 40 requests failed" in html
+    for out in (html, text):
+        assert "Could not fetch Flaky Blog" in out
+    # same alert box as the others, without the failed/silent suffixes
+    assert "2 source issues" in html and "2 SOURCE ISSUES" in text
+    assert html.count("(fetch failed)") == 1 and "(no recent items)" not in html
+    assert subject(digest([item("a")], alerts)).endswith("⚠ 2 source issues")
+
+
 def test_all_items_score_zero_is_nothing_new():
     html, _ = render(digest([item("Meh", score=0)], enriched=True))
     assert "Nothing new today" in html and "Meh" not in html

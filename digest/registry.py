@@ -1,6 +1,7 @@
-"""Load and validate the source registry (sources.yaml)."""
+"""Load and validate the source registry (sources.yaml) and the reader profile (profile.yaml)."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pydantic
@@ -47,3 +48,21 @@ def load_registry(path: str | Path) -> list[SourceConfig]:
         if cfg.enabled:
             result.append(cfg)
     return result
+
+
+_PROFILE_ID = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+
+
+def load_profile_id(path: str | Path) -> str:
+    """Return the ``id`` of a profile.yaml. Raises ValueError if it is missing or invalid."""
+    path = Path(path)
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as e:
+        raise ValueError(f"Invalid YAML in {path}: {e}") from e
+    except OSError as e:
+        raise ValueError(f"Cannot read profile {path}: {e}") from e
+    profile_id = data.get("id") if isinstance(data, dict) else None
+    if not isinstance(profile_id, str) or not _PROFILE_ID.match(profile_id):
+        raise ValueError(f"{path}: 'id' must be a lowercase id like 'tzuf', got {profile_id!r}")
+    return profile_id

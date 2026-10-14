@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import ClassVar, Protocol
 
@@ -35,6 +35,9 @@ class FetchResult:
     ok: bool
     error: str | None = None
     duration_s: float = 0.0
+    # Set on an ok result that is only partly trustworthy (some requests failed, a page
+    # parsed to nothing). The pipeline turns these into a "degraded" alert.
+    warnings: list[str] = field(default_factory=list)
 
 
 class SourceConfig(pydantic.BaseModel):

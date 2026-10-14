@@ -25,6 +25,21 @@ def _blog_topics(source: SourceConfig) -> dict[str, str]:
     return {slug: BLOG_TOPICS.get(slug, slug.replace("-", " ").title()) for slug in topics}
 
 
+def _report_warnings(report: dict) -> list[str]:
+    """Turn the scrape_blogs ``report`` dict into human-readable warnings (empty if all went well)."""
+    warnings: list[str] = []
+    failed = int(report.get("requests_failed") or 0)
+    if failed:
+        made = int(report.get("requests_made") or 0)
+        urls = list(report.get("failed_urls") or [])
+        more = ", …" if failed > len(urls) else ""
+        warnings.append(f"{failed} of {made} requests failed: {', '.join(urls)}{more}")
+    empty = list(report.get("empty_first_pages") or [])
+    if empty:
+        warnings.append(f"0 articles parsed on page 1 of topic(s): {', '.join(empty)}")
+    return warnings
+
+
 @register
 class LegacyScraperFetcher:
     type = "scraper"
@@ -34,13 +49,16 @@ class LegacyScraperFetcher:
             raise ValueError("since must be timezone-aware")
         now = datetime.now(timezone.utc)
         scraper = getattr(source, "scraper", None)
+        warnings: list[str] = []
 
         if scraper == "sas_blogs":
             from scrapers import blogs_scraper
 
+            report: dict = {}
             articles = blogs_scraper.scrape_blogs(
-                since=since, topics=_blog_topics(source), strict=True
+                since=since, topics=_blog_topics(source), strict=True, report=report
             )
+            warnings = _report_warnings(report)
         elif scraper == "sas_communities":
             from scrapers import communities_scraper
 
@@ -79,4 +97,4 @@ class LegacyScraperFetcher:
                     tags=tuple(article.topics),
                 )
             )
-        return FetchResult(source_id=source.id, items=items, ok=True)
+        return FetchResult(source_id=source.id, items=items, ok=True, warnings=warnings)

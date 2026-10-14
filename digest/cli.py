@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from digest.pipeline import DEFAULT_LOG_PATH, run_pipeline
-from digest.registry import load_registry
+from digest.registry import load_profile_id, load_registry
 from digest.store import Store
 
 log = logging.getLogger("digest")
@@ -21,8 +21,9 @@ def build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="fetch sources and build the digest")
     run.add_argument("--dry-run", action="store_true", help="build the digest but do not send it")
     run.add_argument("--sources", default="sources.yaml", help="source registry (default: sources.yaml)")
+    run.add_argument("--profile", default="profile.yaml", help="reader profile (default: profile.yaml)")
     run.add_argument("--db", default=None, help="SQLite path (default: data/dry-run.db with --dry-run, else data/digest.db)")
-    run.add_argument("--out", default="out", help="output directory for digest-YYYY-MM-DD.html/.txt")
+    run.add_argument("--out", default="out", help="output directory for digest-YYYY-MM-DD-r<run id>.html/.txt")
     run.add_argument("--log", default=str(DEFAULT_LOG_PATH), help="JSONL run log path")
     run.add_argument("--only", default=None, help="comma-separated source ids to run")
     return p
@@ -35,9 +36,11 @@ def _run(args: argparse.Namespace) -> int:
 
     try:
         sources = load_registry(args.sources)
+        profile_id = load_profile_id(args.profile)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
+    all_names = {s.id: s.name for s in sources}
 
     if args.only:
         wanted = [s.strip() for s in args.only.split(",") if s.strip()]
@@ -55,11 +58,14 @@ def _run(args: argparse.Namespace) -> int:
     db_path = args.db or ("data/dry-run.db" if args.dry_run else "data/digest.db")
     with Store(db_path) as store:
         report = run_pipeline(
-            sources, store, datetime.now(UTC), args.out, dry_run=args.dry_run, log_path=args.log
+            sources, store, datetime.now(UTC), args.out,
+            profile_id=profile_id, dry_run=args.dry_run, log_path=args.log, source_names=all_names,
         )
 
     print(f"Subject:  {report.subject}")
     print(f"Status:   {report.status}")
+    if report.error:
+        print(f"Error:    {report.error} (items stay undelivered for the next run)")
     print(f"New items: {report.items_new}")
     if report.alerts:
         print("Alerts:")
@@ -69,10 +75,11 @@ def _run(args: argparse.Namespace) -> int:
         print("Alerts:   none")
     print("Sources:")
     for sid, st in report.stats["sources"].items():
-        state = "ok" if st["ok"] else "FAILED"
+        state = ("degraded" if st["warnings"] else "ok") if st["ok"] else "FAILED"
         print(f"  - {sid}: {state} found={st['found']} new={st['new']} {st['duration_s']:.1f}s")
-    print(f"HTML:     {report.html_path}")
-    print(f"Text:     {report.text_path}")
+    if not report.error:
+        print(f"HTML:     {report.html_path}")
+        print(f"Text:     {report.text_path}")
     print(f"DB:       {db_path}")
     return 1 if report.status == "failed" else 0
 

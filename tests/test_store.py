@@ -3,7 +3,10 @@ from datetime import UTC, datetime, timedelta, timezone
 import pytest
 
 from digest.sources.base import FetchResult, RawItem
-from digest.store import SCHEMA_VERSION, SourceHealth, Store
+import sqlite3
+
+from digest.store import SCHEMA_VERSION, SourceHealth, Store, _from_db
+from digest.urls import CANON_VERSION
 
 T0 = datetime(2026, 3, 1, 6, 0, tzinfo=UTC)
 
@@ -81,23 +84,10 @@ def test_reopen_keeps_data(tmp_path):
         s.record_source_run(r1, ok_result("s1", [item(1), item(2)]), 2, day(0))
         s.finish_run(r1, day(0), "ok", {"n": 2})
     with Store(path) as s:
-        assert s.last_successful_run_start() == day(0)
         r2 = s.start_run(day(1), dry_run=False)
         assert r2 > r1
         assert s.add_items(r2, [item(1), item(2), item(3)], day(1)) == [item(3)]
         assert s.source_health("s1").last_ok_at == day(0)
-
-
-def test_last_successful_run_start_ignores_failed_and_unfinished(store):
-    assert store.last_successful_run_start() is None
-    r1 = store.start_run(day(0), dry_run=False)
-    store.finish_run(r1, day(0), "ok", {})
-    r2 = store.start_run(day(1), dry_run=False)
-    store.finish_run(r2, day(1), "partial", {})
-    r3 = store.start_run(day(2), dry_run=False)
-    store.finish_run(r3, day(2), "failed", {})
-    store.start_run(day(3), dry_run=False)  # unfinished
-    assert store.last_successful_run_start() == day(1)
 
 
 def test_finish_run_validation_and_stats_json(store):
@@ -206,7 +196,8 @@ def test_datetimes_round_trip_tz_aware_utc(store):
     local = datetime(2026, 3, 1, 9, 0, tzinfo=plus3)  # == 06:00 UTC
     r = store.start_run(local, dry_run=False)
     store.finish_run(r, local, "ok", {})
-    got = store.last_successful_run_start()
+    row = store._conn.execute("SELECT started_at FROM runs WHERE id = ?", (r,)).fetchone()
+    got = _from_db(row["started_at"])
     assert got == T0
     assert got.tzinfo is not None and got.utcoffset() == timedelta(0)
 
@@ -245,3 +236,170 @@ def test_add_items_atomic_on_unknown_run(store):
         store.add_items(12345, [item(1)], T0)
     r = store.start_run(T0, dry_run=False)
     assert store.add_items(r, [item(1)], T0) == [item(1)]
+
+
+# ---------------------------------------------------------------- schema v2 / meta
+
+
+V1_SCHEMA = """
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE runs (id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, finished_at TEXT,
+    status TEXT, dry_run INTEGER NOT NULL DEFAULT 0, stats_json TEXT);
+CREATE TABLE items (url TEXT PRIMARY KEY, source_id TEXT NOT NULL, title TEXT NOT NULL,
+    author TEXT NOT NULL DEFAULT '', published_at TEXT, snippet TEXT NOT NULL DEFAULT '',
+    tags_json TEXT NOT NULL DEFAULT '[]', first_seen_at TEXT NOT NULL,
+    first_seen_run_id INTEGER NOT NULL REFERENCES runs(id));
+CREATE TABLE source_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL REFERENCES runs(id),
+    source_id TEXT NOT NULL, fetched_at TEXT NOT NULL, ok INTEGER NOT NULL, error TEXT,
+    item_count INTEGER NOT NULL DEFAULT 0, new_count INTEGER NOT NULL DEFAULT 0, duration_s REAL NOT NULL DEFAULT 0);
+INSERT INTO meta VALUES ('schema_version', '1');
+INSERT INTO runs(started_at, dry_run) VALUES ('2026-03-01T06:00:00.000000+00:00', 1);
+INSERT INTO items(url, source_id, title, first_seen_at, first_seen_run_id)
+    VALUES ('https://example.com/old', 's1', 'Old', '2026-03-01T06:00:00.000000+00:00', 1);
+"""
+
+
+def meta(s: Store, key: str) -> str | None:
+    row = s._conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+    return row["value"] if row else None
+
+
+def test_new_db_is_v2_with_deliveries_and_canon_version(store):
+    assert SCHEMA_VERSION == 2
+    assert meta(store, "schema_version") == "2"
+    assert meta(store, "canon_version") == str(CANON_VERSION)
+    tables = {r[0] for r in store._conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert "deliveries" in tables
+
+
+def test_migrates_v1_db_to_v2(tmp_path):
+    path = tmp_path / "v1.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(V1_SCHEMA)
+    conn.close()
+
+    with Store(path) as s:
+        assert meta(s, "schema_version") == "2"
+        assert meta(s, "canon_version") == str(CANON_VERSION)
+        # v1 items survive and are simply undelivered
+        assert [i.url for i in s.undelivered_items("me", day(-1))] == ["https://example.com/old"]
+        r = s.start_run(day(1), dry_run=True)
+        assert s.mark_delivered("me", r, ["https://example.com/old"], day(1)) == 1
+        assert s.undelivered_items("me", day(-1)) == []
+    with Store(path) as s:  # reopening a migrated DB is a no-op
+        assert meta(s, "schema_version") == "2"
+        assert s.undelivered_items("me", day(-1)) == []
+
+
+def test_newer_schema_rejected(tmp_path):
+    path = tmp_path / "future.db"
+    with Store(path) as s:
+        s._conn.execute("UPDATE meta SET value = '99' WHERE key = 'schema_version'")
+    with pytest.raises(RuntimeError, match="newer"):
+        Store(path)
+
+
+def test_canon_version_mismatch_is_kept_and_logged(tmp_path, caplog):
+    path = tmp_path / "c.db"
+    with Store(path) as s:
+        s._conn.execute("UPDATE meta SET value = '0' WHERE key = 'canon_version'")
+    with caplog.at_level("WARNING", logger="digest.store"), Store(path) as s:
+        assert meta(s, "canon_version") == "0"
+    assert "re-keying" in caplog.text
+
+
+# ---------------------------------------------------------------- deliveries
+
+
+def test_undelivered_items_order_window_and_profiles(store):
+    r1 = store.start_run(day(0), dry_run=False)
+    store.add_items(r1, [item(1, published_at=day(-5))], day(0))
+    r2 = store.start_run(day(3), dry_run=False)
+    store.add_items(
+        r2, [item(2, published_at=None), item(3, published_at=day(2)), item(4, published_at=day(-1))], day(3)
+    )
+    # newest published first, undated last
+    assert [i.url for i in store.undelivered_items("me", day(0))] == [
+        item(3).url, item(4).url, item(1).url, item(2).url
+    ]
+    # first_seen_at window: item 1 (seen day 0) is out
+    assert [i.url for i in store.undelivered_items("me", day(1))] == [item(3).url, item(4).url, item(2).url]
+
+    assert store.mark_delivered("me", r2, [item(3).url, item(1).url], day(3)) == 2
+    assert [i.url for i in store.undelivered_items("me", day(0))] == [item(4).url, item(2).url]
+    # another profile is unaffected
+    assert len(store.undelivered_items("you", day(0))) == 4
+
+
+def test_mark_delivered_is_idempotent_and_keeps_first_delivery(store):
+    r1 = store.start_run(day(0), dry_run=False)
+    store.add_items(r1, [item(1)], day(0))
+    assert store.mark_delivered("me", r1, [item(1).url], day(0)) == 1
+    r2 = store.start_run(day(1), dry_run=False)
+    assert store.mark_delivered("me", r2, [item(1).url], day(1)) == 0
+    row = store._conn.execute("SELECT run_id, delivered_at FROM deliveries").fetchone()
+    assert row["run_id"] == r1 and _from_db(row["delivered_at"]) == day(0)
+
+
+def test_mark_delivered_unknown_url_rolls_back(store):
+    r = store.start_run(day(0), dry_run=False)
+    store.add_items(r, [item(1)], day(0))
+    with pytest.raises(sqlite3.IntegrityError):
+        store.mark_delivered("me", r, [item(1).url, "https://example.com/never-stored"], day(0))
+    assert len(store.undelivered_items("me", day(0))) == 1
+    with pytest.raises(ValueError):
+        store.mark_delivered("me", r, [item(1).url], datetime(2026, 3, 1))
+
+
+# ---------------------------------------------------------------- record_fetch
+
+
+def test_record_fetch_stores_items_and_source_run(store):
+    r = store.start_run(day(0), dry_run=False)
+    store.add_items(r, [item(1)], day(0))
+    new = store.record_fetch(r, ok_result("s1", [item(1), item(2)]), day(0))
+    assert new == [item(2)]
+    row = store._conn.execute("SELECT item_count, new_count, ok FROM source_runs").fetchone()
+    assert (row["item_count"], row["new_count"], row["ok"]) == (2, 1, 1)
+    assert store.source_health("s1").last_ok_at == day(0)
+
+
+def test_record_fetch_rolls_back_items_when_source_run_insert_fails(store, monkeypatch):
+    r = store.start_run(day(0), dry_run=False)
+
+    def broken(conn, *a, **kw):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(Store, "_insert_source_run", staticmethod(broken))
+    with pytest.raises(sqlite3.OperationalError):
+        store.record_fetch(r, ok_result("s1", [item(1), item(2)]), day(0))
+    assert store.items_for_run(r) == []
+    monkeypatch.undo()
+    assert store.record_fetch(r, ok_result("s1", [item(1), item(2)]), day(0)) == [item(1), item(2)]
+
+
+def test_record_fetch_rolls_back_on_unknown_run(store):
+    with pytest.raises(sqlite3.IntegrityError):
+        store.record_fetch(4242, ok_result("s1", [item(1)]), day(0))
+    assert store._conn.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 0
+    assert store._conn.execute("SELECT COUNT(*) FROM source_runs").fetchone()[0] == 0
+
+
+# ---------------------------------------------------------------- dry runs
+
+
+def test_source_health_can_ignore_dry_runs(store):
+    real = store.start_run(day(0), dry_run=False)
+    store.record_fetch(real, ok_result("s1", [item(1)]), day(0))
+    dry = store.start_run(day(5), dry_run=True)
+    store.record_fetch(dry, ok_result("s1", [item(2)]), day(5))
+    store.record_fetch(dry, fail_result("s1"), day(6))
+
+    assert store.source_health("s1").last_ok_at == day(5)
+    assert store.source_health("s1").last_error == "boom"
+    h = store.source_health("s1", include_dry_runs=False)
+    assert h.last_ok_at == day(0) and h.last_attempt_at == day(0)
+    assert h.last_error is None and h.consecutive_failures == 0
+    assert h.last_new_item_at == day(0)
+    assert store.silent_days("s1", day(10)) == 5
+    assert store.silent_days("s1", day(10), include_dry_runs=False) == 10

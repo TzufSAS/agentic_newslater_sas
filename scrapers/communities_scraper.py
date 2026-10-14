@@ -29,7 +29,9 @@ def _is_recent_date(date_text: str, since: Optional[datetime] = None) -> bool:
     """
     if since is not None:
         dt = _parse_date(date_text)
-        return dt is not None and dt >= since
+        # A date that matched the pattern but can't be parsed is kept (published_at
+        # unknown), like the RSS fetcher and the adapter keep undated items.
+        return dt is None or dt >= since
 
     date_text = date_text.strip().lower()
 
@@ -47,7 +49,14 @@ def _is_recent_date(date_text: str, since: Optional[datetime] = None) -> bool:
 
 
 def _is_too_old(date_text: str, since: Optional[datetime] = None) -> bool:
-    """Check if content is definitely older than 2 days (or than ``since``)."""
+    """Check if content is definitely older than 2 days (or than ``since``).
+
+    Behavior change vs. the original scraper: it built the absolute date as
+    datetime(month, day, year), which always raised ValueError, so absolute dates
+    like "12-15-2025" were never "too old" and pagination never stopped on them.
+    Now they are parsed as MM-DD-YYYY and an old absolute date stops pagination as
+    intended. In ``since`` mode an unparseable date is never "too old".
+    """
     if since is not None:
         dt = _parse_date(date_text)
         return dt is not None and dt < since

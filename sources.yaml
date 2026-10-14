@@ -1,6 +1,6 @@
 # Source registry. Each entry's `type` picks a fetcher (rss | scraper).
-# `lookback_days` is how far back to look on a first run; later runs look back to the
-# previous successful run. `silent_after_days` raises a "gone quiet" alert.
+# `lookback_days` is how far back to look on a first run; later runs look back to this
+# source's last successful fetch (plus one day of overlap). `silent_after_days` raises a "gone quiet" alert.
 defaults: {lookback_days: 1, silent_after_days: 14}
 
 sources:

@@ -107,7 +107,7 @@ def test_blogs_call_arguments(fake_blogs, extra, expected):
     _, calls = fake_blogs
     since = datetime(2026, 10, 12, tzinfo=UTC)
     FETCHER.fetch(src(**extra), since)
-    assert calls == [{"since": since, "topics": expected, "strict": True}]
+    assert calls == [{"since": since, "topics": expected, "strict": True, "report": {}}]
 
 
 def test_communities_dispatch(monkeypatch):
@@ -211,3 +211,56 @@ def test_end_to_end_with_fixture_page(monkeypatch):
     ]
     assert res.items[0].title == "What comes after the AI investment?"
     assert res.items[0].author == "Smriti Rao"
+
+
+def test_no_warnings_when_report_clean(fake_blogs):
+    out, _ = fake_blogs
+    out.append(art("https://blogs.sas.com/content/a/"))
+    res = FETCHER.fetch(src(), datetime(2026, 10, 1, tzinfo=UTC))
+    assert res.ok and res.warnings == []
+
+
+def test_report_becomes_warnings(monkeypatch):
+    def scrape_blogs(*, report, **kw):
+        report.update(
+            requests_made=40,
+            requests_failed=7,
+            failed_urls=[f"https://blogs.sas.com/content/topic/t{n}/" for n in range(5)],
+            empty_first_pages=["cloud", "iot"],
+        )
+        return [art("https://blogs.sas.com/content/a/")]
+
+    monkeypatch.setattr(blogs_scraper, "scrape_blogs", scrape_blogs)
+    res = run_fetcher(src(), datetime(2026, 10, 1, tzinfo=UTC))
+    assert res.ok and len(res.items) == 1
+    assert res.warnings == [
+        "7 of 40 requests failed: "
+        + ", ".join(f"https://blogs.sas.com/content/topic/t{n}/" for n in range(5))
+        + ", …",
+        "0 articles parsed on page 1 of topic(s): cloud, iot",
+    ]
+
+
+def test_partial_failure_end_to_end_gives_warning(monkeypatch):
+    html = (FIXTURES / "blogs_topic.html").read_text(encoding="utf-8")
+
+    class Resp:
+        text = html
+
+        def raise_for_status(self):
+            pass
+
+    def get(url, **kw):
+        if "/analytics/" in url:
+            raise blogs_scraper.requests.ConnectionError("down")
+        return Resp()
+
+    monkeypatch.setattr(blogs_scraper.requests, "get", get)
+    monkeypatch.setattr(blogs_scraper, "REQUEST_DELAY", 0)
+    res = run_fetcher(
+        src(blog_topics={"cloud": "Cloud", "analytics": "Analytics"}), datetime(2026, 8, 10, tzinfo=UTC)
+    )
+    assert res.ok and len(res.items) == 2
+    assert res.warnings == [
+        "1 of 2 requests failed: https://blogs.sas.com/content/topic/analytics/"
+    ]

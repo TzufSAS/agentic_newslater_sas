@@ -35,7 +35,7 @@
 <div style="font-weight:700;color:#78350f;padding-bottom:4px;">&#9888; {{ alerts|length }} source {{ "issue" if alerts|length == 1 else "issues" }}</div>
 {% for a in alerts %}
 <div style="padding-top:4px;color:#78350f;">
-<strong style="color:#78350f;">{{ a.headline }}</strong>{% if a.kind == "failed" %} (fetch failed){% else %} (no recent items){% endif %}{% if a.detail %}: {{ a.detail }}{% endif %}
+<strong style="color:#78350f;">{{ a.headline }}</strong>{% if a.kind == "failed" %} (fetch failed){% elif a.kind == "silent" %} (no recent items){% endif %}{% if a.detail %}: {{ a.detail }}{% endif %}
 
 </div>
 {% endfor %}

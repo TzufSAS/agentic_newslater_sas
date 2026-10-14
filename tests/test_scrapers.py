@@ -150,15 +150,45 @@ def test_blogs_strict_raises_when_every_request_fails(fake_get, failure):
 
 
 def test_blogs_strict_ok_on_partial_failure(fake_get):
+    """Partial failure does not raise; the report says what went wrong."""
     routes, _ = fake_get
     routes[topic_url("cloud")] = FakeResponse(BLOGS_HTML)
     routes[topic_url("analytics")] = requests.ConnectionError("down")
+    report: dict = {}
     arts = blogs_scraper.scrape_blogs(
         since=datetime(2026, 9, 1, tzinfo=UTC),
         topics={"cloud": "Cloud", "analytics": "Analytics"},
         strict=True,
+        report=report,
     )
     assert [a.date for a in arts] == ["September 8, 2026"]
+    assert report == {
+        "requests_made": 2,
+        "requests_failed": 1,
+        "failed_urls": [topic_url("analytics")],
+        "empty_first_pages": [],
+    }
+
+
+def test_blogs_report_empty_first_pages_and_url_cap(fake_get):
+    routes, _ = fake_get
+    routes[topic_url("cloud")] = FakeResponse("<html><body>redesigned page</body></html>")
+    routes[topic_url("iot")] = FakeResponse("<html><body></body></html>")
+    routes[topic_url("analytics")] = FakeResponse(BLOGS_HTML)
+    topics = {s: s.title() for s in ("cloud", "iot", "analytics", "f1", "f2", "f3", "f4", "f5", "f6")}
+    report: dict = {}
+    blogs_scraper.scrape_blogs(since=datetime(2026, 9, 1, tzinfo=UTC), topics=topics, report=report)
+    assert report["requests_made"] == 9
+    assert report["requests_failed"] == 6  # f1..f6 hit the default 404
+    assert report["failed_urls"] == [topic_url(f"f{n}") for n in range(1, 6)]
+    assert report["empty_first_pages"] == ["cloud", "iot"]
+
+
+def test_blogs_report_filled_before_strict_raise(fake_get):
+    report: dict = {}
+    with pytest.raises(RuntimeError):
+        blogs_scraper.scrape_blogs(topics={"cloud": "Cloud"}, strict=True, report=report)
+    assert report["requests_failed"] == report["requests_made"] == 1
 
 
 # ---------------------------------------------------------- communities
@@ -186,8 +216,10 @@ def test_recency_with_since():
     assert communities_scraper._is_recent_date("5 days ago", since) is False
     assert communities_scraper._is_too_old("5 days ago", since) is True
     assert communities_scraper._is_too_old("12-15-2025", since) is True
-    # Unparseable: neither recent nor too old
-    assert communities_scraper._is_recent_date("sometime", since) is False
+    # Matched but unparseable (month 13): kept, like undated RSS items, and never too old
+    assert communities_scraper._is_recent_date("13-45-2025", since) is True
+    assert communities_scraper._is_too_old("13-45-2025", since) is False
+    assert communities_scraper._is_recent_date("sometime", since) is True
     assert communities_scraper._is_too_old("sometime", since) is False
     # Without since, "2 days ago" is not in the default ~36h window
     assert communities_scraper._is_recent_date("2 days ago") is False

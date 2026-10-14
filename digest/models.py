@@ -25,8 +25,8 @@ class DigestItem:
 class SourceAlert:
     source_id: str
     source_name: str
-    kind: Literal["failed", "silent"]
-    detail: str  # e.g. "HTTPError: 503" or "no new items for 16 days"
+    kind: Literal["failed", "silent", "degraded"]
+    detail: str  # e.g. "HTTPError: 503", "no new items for 16 days", "3 of 40 requests failed: …"
 
 
 @dataclass(frozen=True)

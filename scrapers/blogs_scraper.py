@@ -224,6 +224,7 @@ def scrape_blogs(
     topics: Optional[Dict[str, str]] = None,
     max_pages: Optional[int] = None,
     strict: bool = False,
+    report: Optional[dict] = None,
 ) -> List[Article]:
     """
     Scrape SAS Blog topic pages for recent articles.
@@ -231,7 +232,10 @@ def scrape_blogs(
     By default keeps only articles published yesterday. With ``since``, keeps
     articles dated on or after ``since``'s date. ``topics`` maps topic slug to
     display name (default: BLOG_TOPICS). With ``strict=True``, raises
-    RuntimeError if every HTTP request failed.
+    RuntimeError if every HTTP request failed. If ``report`` is a dict, it is
+    filled with ``requests_made``, ``requests_failed``, ``failed_urls`` (first 5)
+    and ``empty_first_pages`` (topic slugs whose page 1 loaded but parsed to 0
+    articles), so callers can spot a partly broken scrape.
     Returns a deduplicated list of Article objects.
     """
     logger.info("Starting SAS Blogs scraping...")
@@ -242,6 +246,8 @@ def scrape_blogs(
     max_pages = MAX_PAGES_PER_TOPIC if max_pages is None else max_pages
     requests_made = 0
     requests_failed = 0
+    failed_urls: List[str] = []
+    empty_first_pages: List[str] = []
 
     for topic_slug, topic_name in topics.items():
         logger.info(f"  Scraping topic: {topic_name}")
@@ -259,12 +265,16 @@ def scrape_blogs(
                 response.raise_for_status()
             except requests.RequestException as e:
                 requests_failed += 1
+                if len(failed_urls) < 5:
+                    failed_urls.append(url)
                 logger.warning(f"    Failed to fetch {url}: {e}")
                 break
 
             page_articles = _parse_blog_page(response.text, topic_name)
 
             if not page_articles:
+                if page_num == 1:
+                    empty_first_pages.append(topic_slug)
                 logger.debug(f"    No articles found on page {page_num}")
                 break
 
@@ -286,6 +296,14 @@ def scrape_blogs(
             time.sleep(REQUEST_DELAY)
 
         time.sleep(REQUEST_DELAY)
+
+    if report is not None:
+        report.update(
+            requests_made=requests_made,
+            requests_failed=requests_failed,
+            failed_urls=failed_urls,
+            empty_first_pages=empty_first_pages,
+        )
 
     if strict and requests_made and requests_failed == requests_made:
         raise RuntimeError(

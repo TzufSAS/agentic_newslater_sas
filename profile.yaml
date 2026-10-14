@@ -1,4 +1,5 @@
-# Per-user profile. Used from milestone 3 (Claude scoring); the pipeline in milestone 2 ignores it.
+# Per-user profile. Milestone 2 uses only `id` (what was delivered to whom); the rest is for
+# milestone 3 (Claude scoring).
 id: tzuf
 name: Tzuf
 timezone: Asia/Jerusalem

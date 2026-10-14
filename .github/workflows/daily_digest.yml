@@ -34,6 +34,8 @@ jobs:
           EMAIL_RECIPIENTS: ${{ secrets.EMAIL_RECIPIENTS }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           LOG_LEVEL: INFO
+          # legacy/main.py imports config, scrapers (repo root) and its own packages (legacy/)
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/legacy
         run: python legacy/main.py
 
       - name: Upload logs
