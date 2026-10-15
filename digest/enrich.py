@@ -108,7 +108,7 @@ block.
 <scoring>
 Score each item for this reader only, from 0 to 3:
 3 = directly on one of the reader's high-priority interests: anything about AI agents, agentic \
-workflows or SAS Remote Agent Manager, or an announcement of a new SAS Viya release or new Viya \
+workflows or SAS Retrieval Agent Manager (RAM), or an announcement of a new SAS Viya release or new Viya \
 product feature.
 2 = clearly relevant to the reader's interests: Viya integrations (cloud, open source, \
 Python, third-party tools), real customer use cases, machine learning or MLOps in SAS, or \

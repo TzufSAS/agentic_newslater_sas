@@ -1,8 +1,29 @@
 # SAS daily digest
 
-Personal pipeline that fetches SAS blogs and YouTube channels, dedupes against a SQLite
+Personal pipeline that fetches SAS blogs, the SAS Communities library and YouTube channels, dedupes against a SQLite
 store, scores and summarizes new items with one Claude call, and emails a daily digest
 (HTML + plain text) at about 07:15 Asia/Jerusalem from GitHub Actions.
+
+## Sources
+
+Defined in `sources.yaml` (`enabled: false` or a commented entry = off):
+
+| id | What | How |
+|---|---|---|
+| `sas-blogs` | SAS Blogs, all topics | legacy HTML scraper |
+| `sas-communities` | SAS Communities Library (alert after 7 quiet days) | legacy scraper with headless Chromium (Playwright) |
+| `yt-sassoftware` | YouTube @SASSoftware | channel Atom feed |
+| `yt-sasusers` | YouTube @SASUsers | channel Atom feed |
+| `yt-davidweik` | YouTube @DavidWeik (alert after 60 quiet days) | channel Atom feed |
+| `gh-sassoftware` | GitHub `sassoftware`: all public, non-archived, non-fork repos; one item per repo per complete UTC day; commit messages only (PR merge commits show as `PR #N: title`; bots and other merges dropped) | GitHub REST API (`GITHUB_TOKEN` optional) |
+
+"What's New in SAS Viya" was evaluated and is not used: documentation.sas.com serves a bot
+challenge and its robots.txt disallows unnamed crawlers. The `claude_extract` fetcher type
+(one Claude call reads a page) is available for future pages that have no feed.
+
+Running the Communities scraper locally needs the browser extra and Chromium (~100 MB):
+`uv sync --extra browser && uv run playwright install chromium`. Without them that one
+source fails (shown as an alert in the digest) and the others still run.
 
 ## Run locally
 
@@ -59,7 +80,10 @@ Workflow: `.github/workflows/digest.yml` ("Daily digest"). The old
    gh secret set ANTHROPIC_API_KEY --repo TzufSAS/agentic_newslater_sas
    ```
    Full list: `ANTHROPIC_API_KEY`, `SMTP_SERVER`, `SMTP_PORT`, `EMAIL_USERNAME`,
-   `EMAIL_PASSWORD`, `EMAIL_RECIPIENTS`.
+   `EMAIL_PASSWORD`, `EMAIL_RECIPIENTS`. `GITHUB_TOKEN` is not a secret to create: the
+   workflow passes the job's own `${{ github.token }}` to the run step, which gives the
+   GitHub fetcher a higher API rate limit (it only reads public repos). Locally, set
+   `GITHUB_TOKEN` in `.env` if you hit the unauthenticated limit.
 3. Optional repository variable `DIGEST_MODEL` (default `claude-haiku-5-5`):
    `gh variable set DIGEST_MODEL --body claude-haiku-5-5 --repo TzufSAS/agentic_newslater_sas`.
 4. Settings > Actions > General > Workflow permissions: the workflow asks for
@@ -105,7 +129,12 @@ Asia/Jerusalem**. Manually started runs (`workflow_dispatch`) begin within secon
 - Each run restores `data/digest.db` and `logs/runs.jsonl` from the `state` branch, runs,
   then commits both back to `state` (even when the run failed). A missing `state` branch
   fails the run loudly instead of starting fresh.
-- One run at a time (`concurrency: digest`), 15 min timeout. SAS Blogs takes ~60 s.
+- One run at a time (`concurrency: digest`), 15 min timeout. SAS Blogs takes ~60 s and SAS
+  Communities ~15-25 s.
+- Setup steps: `uv sync --frozen --extra browser`, then `playwright install --with-deps
+  chromium` (apt libraries every run, ~1 min; the Chromium download is cached with
+  `actions/cache` under `~/.cache/ms-playwright`, keyed on the Playwright version in `uv.lock`,
+  so upgrading Playwright refetches it).
 
 ### Preview or resend manually
 
@@ -148,7 +177,7 @@ step never pushes a DB that fails SQLite's integrity check.
 - Claude: one call per day with only new, not-yet-scored items; a typical day (~6 items)
   is about 3-4k input tokens, under $0.001 with Haiku. Items already enriched are never
   re-sent.
-- GitHub Actions: two runs a day of ~1-2 minutes (the skipped one takes seconds), well
+- GitHub Actions: two runs a day of ~2-4 minutes (the skipped one takes seconds), well
   inside the free minutes for private repos.
 - Office365: one email a day (plus previews); far below sending limits.
 - Scheduled runs can start late or, rarely, be dropped by GitHub at busy times; the
@@ -156,7 +185,7 @@ step never pushes a DB that fails SQLite's integrity check.
 
 ## Layout
 
-- `sources.yaml`: source registry (disabled entries are for later milestones).
+- `sources.yaml`: source registry (see Sources above).
 - `profile.yaml`: reader profile (interests and topics for Claude, time zone).
 - `digest/`: `sources/` (fetchers), `store.py` (SQLite), `enrich.py` (Claude),
   `compose.py` (rendering), `send.py` (email), `pipeline.py` (one run), `cli.py`.

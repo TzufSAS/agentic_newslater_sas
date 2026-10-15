@@ -1,4 +1,4 @@
-# Source registry. Each entry's `type` picks a fetcher (rss | scraper).
+# Source registry. Each entry's `type` picks a fetcher (rss | scraper | ...).
 # `lookback_days` is how far back to look on a first run; later runs look back to this
 # source's last successful fetch (plus one day of overlap). `silent_after_days` raises a "gone quiet" alert.
 defaults: {lookback_days: 1, silent_after_days: 14}
@@ -6,13 +6,23 @@ defaults: {lookback_days: 1, silent_after_days: 14}
 sources:
   # SAS Blogs: all topics, via the legacy scraper
   - {id: sas-blogs, name: SAS Blogs, type: scraper, scraper: sas_blogs, url: "https://blogs.sas.com/content/"}
-  # Official SAS Software YouTube channel, via its Atom feed
-  - {id: yt-sassoftware, name: SAS Software (YouTube), type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCtOiaxdcY_6RsRUpBg_2LoQ"}
+  # SAS Communities library (legacy scraper, headless Chromium via Playwright: the workflow
+  # installs the `browser` extra and Chromium). The library publishes most days.
+  - {id: sas-communities, name: SAS Communities Library, type: scraper, scraper: sas_communities, url: "https://communities.sas.com/t5/SAS-Communities-Library/tkb-p/library", silent_after_days: 7}
 
-  # --- disabled until later milestones ---
-  # SAS Communities library (legacy scraper)
-  - {id: sas-communities, name: SAS Communities Library, type: scraper, scraper: sas_communities, url: "https://communities.sas.com/t5/SAS-Communities-Library/tkb-p/library", enabled: false}
+  # YouTube channels, via their Atom feeds
+  # Official SAS Software channel
+  - {id: yt-sassoftware, name: SAS Software (YouTube), type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCtOiaxdcY_6RsRUpBg_2LoQ"}
   # SAS Users channel (@SASUsers)
-  - {id: yt-sasusers, name: SAS Users (YouTube), type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCWOfmTlbeesYiDJNflqsWQA", enabled: false}
-  # David Weik (@DavidWeik); posts rarely, so allow a longer silence
-  - {id: yt-davidweik, name: David Weik (YouTube), type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCnWSs3FDzdvJF8G4HuiteAw", silent_after_days: 45, enabled: false}
+  - {id: yt-sasusers, name: SAS Users (YouTube), type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCWOfmTlbeesYiDJNflqsWQA"}
+  # David Weik (@DavidWeik); posts rarely (every ~6 weeks), so allow a longer silence
+  - {id: yt-davidweik, name: David Weik (YouTube), type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCnWSs3FDzdvJF8G4HuiteAw", silent_after_days: 60}
+
+  # GitHub: every public, non-archived, non-fork repo of the sassoftware org. One item per repo
+  # per complete UTC day with commits (commit messages only, never code; bots and non-PR merges dropped).
+  # Claude's score filters out irrelevant repos. Uses GITHUB_TOKEN when set (the workflow passes it).
+  - {id: gh-sassoftware, name: SAS Software (GitHub), type: github_org_commits, org: sassoftware}
+
+  # Pages with no feed, sitemap or API: one Claude extraction call per run (~$0.001), which picks
+  # items from the page's own links. Respect the site's robots.txt. Template:
+  # - {id: <page-id>, name: <Name>, type: claude_extract, url: <page url>, item_hint: "each new feature or release section", silent_after_days: 45}

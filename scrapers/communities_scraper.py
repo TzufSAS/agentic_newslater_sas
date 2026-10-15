@@ -196,7 +196,17 @@ def scrape_communities(
                         for _ in range(8):
                             if container.parent:
                                 container = container.parent
-                                container_text = container.get_text(separator=" ")
+                                # The listing shows weekday names ("Monday", "a week ago"); the
+                                # exact post date is only in the title attribute of
+                                # <span class="local-friendly-date" title="10-12-2026 04:01 PM">.
+                                # It goes first: the visible text can also hold the date of the
+                                # latest comment ("Latest post on 05-01-2026"), which is not ours.
+                                container_text = " ".join(
+                                    el["title"]
+                                    for el in container.find_all(
+                                        "span", class_="local-friendly-date", title=True
+                                    )
+                                ) + " " + container.get_text(separator=" ")
                                 # Look for date indicators
                                 date_match = re.search(
                                     r"(yesterday|just now|\d+\s*(?:minute|hour|second)s?\s*ago|\d+\s*(?:day|week|month|year)s?\s*ago|‎?\d{1,2}-\d{1,2}-\d{4})",
