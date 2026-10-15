@@ -81,3 +81,140 @@ def test_run_fetcher_catches_exceptions(clean_fetchers):
 def test_run_fetcher_unknown_type(clean_fetchers):
     res = run_fetcher(_src("nope"), NOW)
     assert not res.ok and res.items == [] and "nope" in res.error
+
+
+# ---------------------------------------------------------------- fallback
+
+PRIMARY_CALL = {"model": "p", "cost_usd": 0.01}
+FALLBACK_CALL = {"model": "f", "cost_usd": 0.02}
+
+
+def _item(source_id="s1", url="https://example.com/a"):
+    return RawItem(url=url, title="T", source_id=source_id, published_at=None)
+
+
+@pytest.fixture
+def fb_fetchers(clean_fetchers):
+    """Fake 'prim' (behaviour set per test) and 'fbk' fetchers that record how they were called."""
+    log = {"prim": [], "fbk": []}
+    behaviour = {"prim": "ok", "fbk": "ok"}
+
+    def make(name):
+        @register
+        class F:
+            type = name
+
+            def fetch(self, source, since):
+                log[name].append(source)
+                mode = behaviour[name]
+                if mode == "raise":
+                    err = RuntimeError(f"{name} exploded")
+                    err.calls = [PRIMARY_CALL] if name == "prim" else [FALLBACK_CALL]
+                    raise err
+                if mode == "notok":
+                    return FetchResult(source_id=source.id, items=[], ok=False, error=f"{name} said no",
+                                       calls=[PRIMARY_CALL] if name == "prim" else [FALLBACK_CALL])
+                return FetchResult(
+                    source_id=source.id, items=[_item(source.id, f"https://example.com/{name}")], ok=True,
+                    warnings=[f"{name} minor"] if name == "fbk" else [],
+                    calls=[PRIMARY_CALL] if name == "prim" else [FALLBACK_CALL],
+                )
+
+    make("prim")
+    make("fbk")
+    return log, behaviour
+
+
+def _fb_src(**extra):
+    return SourceConfig(
+        id="s1", name="S", type="prim", url="https://primary", lookback_days=3, silent_after_days=9,
+        topics=["t"], fallback={"type": "fbk", "scraper": "page", "url": "https://fallback", "x": 1}, **extra,
+    )
+
+
+def test_fallback_not_used_when_primary_ok(fb_fetchers):
+    log, _ = fb_fetchers
+    res = run_fetcher(_fb_src(), NOW)
+    assert res.ok and res.warnings == [] and len(log["fbk"]) == 0
+    assert [i.url for i in res.items] == ["https://example.com/prim"]
+
+
+@pytest.mark.parametrize("mode,expected_err", [("raise", "RuntimeError: prim exploded"), ("notok", "prim said no")])
+def test_fallback_used_when_primary_fails(fb_fetchers, mode, expected_err):
+    log, behaviour = fb_fetchers
+    behaviour["prim"] = mode
+    res = run_fetcher(_fb_src(), NOW)
+
+    assert res.ok and res.error is None and res.source_id == "s1"
+    assert [i.url for i in res.items] == ["https://example.com/fbk"]
+    assert res.warnings == [
+        f"primary (prim) failed: {expected_err}; used fallback (fbk/page)",
+        "fbk minor",
+    ]
+    assert res.calls == [PRIMARY_CALL, FALLBACK_CALL]
+    assert res.duration_s >= 0
+    # The fallback runs as its own SourceConfig: same id/name/windows, its own type + keys, not the primary's url.
+    (fb_src,) = log["fbk"]
+    assert (fb_src.id, fb_src.name, fb_src.type, fb_src.lookback_days, fb_src.silent_after_days) == ("s1", "S", "fbk", 3, 9)
+    assert fb_src.url == "https://fallback" and fb_src.scraper == "page" and fb_src.x == 1
+    assert fb_src.fallback is None
+
+
+def test_fallback_duration_is_total(clean_fetchers):
+    import time
+
+    for name in ("slow1", "slow2"):
+        @register
+        class Slow:
+            type = name
+
+            def fetch(self, source, since, _n=name):
+                time.sleep(0.05)
+                if _n == "slow1":
+                    raise RuntimeError("no")
+                return FetchResult(source_id=source.id, items=[], ok=True)
+
+    res = run_fetcher(SourceConfig(id="s1", name="S", type="slow1", fallback={"type": "slow2"}), NOW)
+    assert res.ok and res.duration_s >= 0.1
+
+
+def test_both_fail_reports_both_errors(fb_fetchers):
+    _, behaviour = fb_fetchers
+    behaviour["prim"] = "raise"
+    behaviour["fbk"] = "notok"
+    res = run_fetcher(_fb_src(), NOW)
+    assert not res.ok and res.items == [] and res.source_id == "s1"
+    assert res.error == "primary (prim) failed: RuntimeError: prim exploded; fallback (fbk/page) failed: fbk said no"
+    assert res.calls == [PRIMARY_CALL, FALLBACK_CALL]
+
+
+def test_fallback_raising_also_counts_as_failed(fb_fetchers):
+    _, behaviour = fb_fetchers
+    behaviour["prim"] = "notok"
+    behaviour["fbk"] = "raise"
+    res = run_fetcher(_fb_src(), NOW)
+    assert not res.ok
+    assert "prim said no" in res.error and "RuntimeError: fbk exploded" in res.error
+
+
+def test_no_fallback_configured_unchanged(fb_fetchers):
+    log, behaviour = fb_fetchers
+    behaviour["prim"] = "raise"
+    res = run_fetcher(SourceConfig(id="s1", name="S", type="prim"), NOW)
+    assert not res.ok and res.error == "RuntimeError: prim exploded" and res.warnings == []
+    assert res.calls == [PRIMARY_CALL] and log["fbk"] == []
+
+
+def test_fallback_with_unknown_type_fails_cleanly(fb_fetchers):
+    _, behaviour = fb_fetchers
+    behaviour["prim"] = "raise"
+    src = SourceConfig(id="s1", name="S", type="prim", fallback={"type": "nope"})
+    res = run_fetcher(src, NOW)
+    assert not res.ok and "primary (prim) failed" in res.error and "UnknownSourceType" in res.error
+
+
+def test_fallback_has_no_chained_fallback():
+    with pytest.raises(ValueError, match="one level"):
+        SourceConfig(id="s1", name="S", type="rss", fallback={"type": "scraper", "fallback": {"type": "rss"}})
+    with pytest.raises(ValueError, match="type"):
+        SourceConfig(id="s1", name="S", type="rss", fallback={"url": "x"})

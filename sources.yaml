@@ -10,13 +10,15 @@ sources:
   # installs the `browser` extra and Chromium). The library publishes most days.
   - {id: sas-communities, name: SAS Communities Library, type: scraper, scraper: sas_communities, url: "https://communities.sas.com/t5/SAS-Communities-Library/tkb-p/library", silent_after_days: 7}
 
-  # YouTube channels, via their Atom feeds
+  # YouTube channels, via their Atom feeds. Since 2026-10-15 YouTube serves those feeds as 404, so each
+  # has `fallback`: if the feed fails, the channel page is scraped (youtube_page) and the digest shows a
+  # "degraded" alert instead of "failed". The feed stays primary, so it takes over again once it works.
   # Official SAS Software channel
-  - {id: yt-sassoftware, name: SAS Software (YouTube), type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCtOiaxdcY_6RsRUpBg_2LoQ"}
+  - {id: yt-sassoftware, name: SAS Software (YouTube), type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCtOiaxdcY_6RsRUpBg_2LoQ", fallback: {type: scraper, scraper: youtube_page, url: "https://www.youtube.com/@SASSoftware/videos"}}
   # SAS Users channel (@SASUsers)
-  - {id: yt-sasusers, name: SAS Users (YouTube), type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCWOfmTlbeesYiDJNflqsWQA"}
+  - {id: yt-sasusers, name: SAS Users (YouTube), type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCWOfmTlbeesYiDJNflqsWQA", fallback: {type: scraper, scraper: youtube_page, url: "https://www.youtube.com/@SASUsers/videos"}}
   # David Weik (@DavidWeik); posts rarely (every ~6 weeks), so allow a longer silence
-  - {id: yt-davidweik, name: David Weik (YouTube), type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCnWSs3FDzdvJF8G4HuiteAw", silent_after_days: 60}
+  - {id: yt-davidweik, name: David Weik (YouTube), type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCnWSs3FDzdvJF8G4HuiteAw", silent_after_days: 60, fallback: {type: scraper, scraper: youtube_page, url: "https://www.youtube.com/@DavidWeik/videos"}}
 
   # GitHub: every public, non-archived, non-fork repo of the sassoftware org. One item per repo
   # per complete UTC day with commits (commit messages only, never code; bots and non-PR merges dropped).
