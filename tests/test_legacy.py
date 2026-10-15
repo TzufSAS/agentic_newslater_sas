@@ -134,8 +134,8 @@ def test_youtube_page_dispatch(monkeypatch):
 
     yesterday = (datetime.now(UTC) - timedelta(days=1)).strftime("%B %d, %Y")
 
-    def scrape(channel, lookback_days):
-        calls.append((channel, lookback_days))
+    def scrape(channel, lookback_days, strict=False):
+        calls.append((channel, lookback_days, strict))
         return [
             Article(title="Video", url="https://youtu.be/abcdefghijk", date=yesterday,
                     author="SAS", excerpt="desc", source="SAS YouTube")
@@ -154,9 +154,25 @@ def test_youtube_page_dispatch(monkeypatch):
             {"name": "SAS Software", "url": "https://www.youtube.com/@SASSoftware/videos",
              "source": "SAS Software"},
             3,
+            True,  # the digest path is strict: page failures must surface
         )
     ]
     assert [i.url for i in res.items] == ["https://www.youtube.com/watch?v=abcdefghijk"]
+
+
+def test_youtube_page_failure_is_reported_as_failed_source(monkeypatch):
+    import requests
+
+    def boom(*a, **k):
+        raise requests.ConnectionError("down")
+
+    monkeypatch.setattr(youtube_scraper.requests, "get", boom)
+    source = SourceConfig(
+        id="yt-sas", name="SAS Software", type="scraper", scraper="youtube_page",
+        url="https://www.youtube.com/@SASSoftware/videos",
+    )
+    res = run_fetcher(source, datetime.now(UTC) - timedelta(days=2))
+    assert not res.ok and "channel page request failed" in res.error
 
 
 def test_unknown_or_missing_scraper_raises():
@@ -264,3 +280,30 @@ def test_partial_failure_end_to_end_gives_warning(monkeypatch):
     assert res.warnings == [
         "1 of 2 requests failed: https://blogs.sas.com/content/topic/analytics/"
     ]
+
+
+def test_youtube_page_and_rss_share_canonical_url(monkeypatch):
+    """A video seen via the page scraper must dedupe against the same video from the RSS feed."""
+    from digest.sources.rss import parse_feed
+
+    vid = "lH0SV5k5Cc0"
+    feed = f"""<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:yt="http://www.youtube.com/xml/schemas/2015">
+ <entry><id>yt:video:{vid}</id><yt:videoId>{vid}</yt:videoId><title>E105</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v={vid}"/>
+  <published>2026-10-15T08:00:00+00:00</published><updated>2026-10-15T09:00:00+00:00</updated></entry>
+</feed>""".encode()
+    (rss_item,) = parse_feed(feed, SourceConfig(id="yt-x", name="X", type="rss"), datetime(2026, 10, 1, tzinfo=UTC))
+
+    page_url = f"https://www.youtube.com/watch?v={vid}"
+    page_src = SourceConfig(
+        id="yt-x", name="X", type="scraper", scraper="youtube_page", url="https://www.youtube.com/@X/videos"
+    )
+    today = datetime.now(UTC).strftime("%B %d, %Y")
+    for variant in (page_url, page_url + "&feature=youtu.be", f"https://youtu.be/{vid}"):
+        monkeypatch.setattr(
+            youtube_scraper, "_scrape_channel_videos",
+            lambda channel, lb, strict=False, v=variant: [art(v, date=today)],
+        )
+        (page_item,) = FETCHER.fetch(page_src, datetime.now(UTC) - timedelta(days=2)).items
+        assert page_item.url == rss_item.url == page_url

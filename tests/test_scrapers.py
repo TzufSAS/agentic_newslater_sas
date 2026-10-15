@@ -368,3 +368,114 @@ def test_communities_strict_when_playwright_missing(monkeypatch):
 )
 def test_youtube_relative_days(text, days):
     assert youtube_scraper._parse_relative_days(text) == days
+
+
+YT_LOCKUP_HTML = (FIXTURES / "youtube_channel_lockup.html").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "text,days",
+    [("21h ago", 0), ("1d ago", 1), ("6d ago", 6), ("2w ago", 14), ("1mo ago", 30), ("2y ago", 730), ("5m ago", 0)],
+)
+def test_youtube_relative_days_abbreviated(text, days):
+    assert youtube_scraper._parse_relative_days(text) == days
+
+
+def test_youtube_lockup_layout_parsed():
+    videos = youtube_scraper._extract_videos_from_channel_html(YT_LOCKUP_HTML)
+    assert [v["video_id"] for v in videos] == ["lH0SV5k5Cc0", "E64EGYVBSK0", "rh2bilZUNWg", "5pcUUIXmpmg"]
+    assert videos[0]["title"] == "E105 | Practicing Judgment with Colin Levy | Pondering AI"
+    assert [v["published_text"] for v in videos] == ["21 hours ago", "1 day ago", "6 days ago", "1 month ago"]
+    assert [youtube_scraper._parse_relative_days(v["published_text"]) for v in videos] == [0, 1, 6, 30]
+
+
+@pytest.fixture
+def yt_get(monkeypatch):
+    routes: dict = {}
+    calls: list[str] = []
+
+    def get(url, headers=None, timeout=None):
+        calls.append(url)
+        resp = routes.get(url, FakeResponse(status=404))
+        if isinstance(resp, Exception):
+            raise resp
+        return resp
+
+    monkeypatch.setattr(youtube_scraper.requests, "get", get)
+    monkeypatch.setattr(youtube_scraper, "REQUEST_DELAY", 0)
+    return routes, calls
+
+
+CHANNEL = {"name": "SAS Software", "url": "https://www.youtube.com/@SASSoftware/videos", "source": "SAS Software"}
+
+
+def _video_page(title="T", author="SAS"):
+    import json
+
+    pr = {"videoDetails": {"title": title, "author": author, "shortDescription": "desc"},
+          "microformat": {"playerMicroformatRenderer": {"uploadDate": "2026-10-14"}}}
+    return FakeResponse(f"<script>var ytInitialPlayerResponse = {json.dumps(pr)};</script>")
+
+
+def test_youtube_scrape_lockup_fixture_window(yt_get):
+    routes, calls = yt_get
+    routes[CHANNEL["url"]] = FakeResponse(YT_LOCKUP_HTML)
+    routes["https://www.youtube.com/watch?v=lH0SV5k5Cc0"] = _video_page("E105")
+    routes["https://www.youtube.com/watch?v=E64EGYVBSK0"] = _video_page("Nevada")
+    arts = youtube_scraper._scrape_channel_videos(CHANNEL, 2, strict=True)
+    assert [a.url for a in arts] == [
+        "https://www.youtube.com/watch?v=lH0SV5k5Cc0",
+        "https://www.youtube.com/watch?v=E64EGYVBSK0",
+    ]
+    assert len(calls) == 3  # channel page + the two in-window videos only
+
+
+def test_youtube_strict_raises_on_page_failure(yt_get):
+    routes, _ = yt_get
+    # not strict: silent, legacy behaviour
+    assert youtube_scraper._scrape_channel_videos(CHANNEL, 2) == []
+    with pytest.raises(RuntimeError, match="channel page request failed"):
+        youtube_scraper._scrape_channel_videos(CHANNEL, 2, strict=True)
+    routes[CHANNEL["url"]] = requests.ConnectionError("down")
+    assert youtube_scraper._scrape_channel_videos(CHANNEL, 2) == []
+    with pytest.raises(RuntimeError, match="channel page request failed"):
+        youtube_scraper._scrape_channel_videos(CHANNEL, 2, strict=True)
+
+
+@pytest.mark.parametrize(
+    "body", ["<html>consent wall</html>", "<script>var ytInitialData = {broken;</script>"]
+)
+def test_youtube_strict_raises_without_parseable_initial_data(yt_get, body):
+    routes, _ = yt_get
+    routes[CHANNEL["url"]] = FakeResponse(body)
+    assert youtube_scraper._scrape_channel_videos(CHANNEL, 2) == []
+    with pytest.raises(RuntimeError, match="ytInitialData"):
+        youtube_scraper._scrape_channel_videos(CHANNEL, 2, strict=True)
+
+
+def test_youtube_strict_raises_when_page_has_no_videos(yt_get):
+    routes, _ = yt_get
+    routes[CHANNEL["url"]] = FakeResponse("<script>var ytInitialData = {\"contents\": {}};</script>")
+    assert youtube_scraper._scrape_channel_videos(CHANNEL, 2) == []
+    with pytest.raises(RuntimeError, match="no videos found"):
+        youtube_scraper._scrape_channel_videos(CHANNEL, 2, strict=True)
+
+
+def test_youtube_strict_zero_videos_in_window_is_ok(yt_get):
+    routes, calls = yt_get
+    # only older videos in the fixture once the window is a day shorter than the newest... use lookback 0
+    html = YT_LOCKUP_HTML.replace("21h ago", "3w ago").replace("21 hours ago", "3 weeks ago") \
+        .replace("1d ago", "3w ago").replace("1 day ago", "3 weeks ago") \
+        .replace("6d ago", "3w ago").replace("6 days ago", "3 weeks ago")
+    routes[CHANNEL["url"]] = FakeResponse(html)
+    assert youtube_scraper._scrape_channel_videos(CHANNEL, 2, strict=True) == []
+    assert len(calls) == 1
+
+
+def test_youtube_strict_keeps_video_whose_page_failed(yt_get):
+    routes, _ = yt_get
+    routes[CHANNEL["url"]] = FakeResponse(YT_LOCKUP_HTML)  # video pages 404
+    assert youtube_scraper._scrape_channel_videos(CHANNEL, 0) == []  # legacy: dropped silently
+    (art,) = youtube_scraper._scrape_channel_videos(CHANNEL, 0, strict=True)
+    assert art.url == "https://www.youtube.com/watch?v=lH0SV5k5Cc0"
+    assert art.title.startswith("E105") and art.author == "SAS Software"

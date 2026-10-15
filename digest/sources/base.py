@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import ClassVar, Protocol
+from typing import Any, ClassVar, Protocol
 
 import pydantic
 
@@ -54,6 +54,20 @@ class SourceConfig(pydantic.BaseModel):
     lookback_days: int = 1
     silent_after_days: int = 14
     enabled: bool = True
+    # Optional single fallback fetch used when the primary fails: {type: ..., <type-specific keys>}.
+    # See run_fetcher. One level only.
+    fallback: dict[str, Any] | None = None
+
+    @pydantic.field_validator("fallback")
+    @classmethod
+    def _check_fallback(cls, v: dict[str, Any] | None) -> dict[str, Any] | None:
+        if v is None:
+            return v
+        if not isinstance(v.get("type"), str) or not v["type"]:
+            raise ValueError("fallback needs a 'type'")
+        if "fallback" in v:
+            raise ValueError("fallback cannot have its own fallback (one level only)")
+        return v
 
 
 class Fetcher(Protocol):
@@ -71,8 +85,8 @@ def register(fetcher_cls):
     return fetcher_cls
 
 
-def run_fetcher(source: SourceConfig, since: datetime) -> FetchResult:
-    """Look up FETCHERS[source.type]; call fetch(); time it; never raises."""
+def _run_one(source: SourceConfig, since: datetime) -> FetchResult:
+    """Look up FETCHERS[source.type]; call fetch(); time it; never raises. No fallback handling."""
     start = time.monotonic()
     fetcher = FETCHERS.get(source.type)
     if fetcher is None:
@@ -97,3 +111,67 @@ def run_fetcher(source: SourceConfig, since: datetime) -> FetchResult:
         )
     result.duration_s = time.monotonic() - start
     return result
+
+
+def _fetcher_label(type_: str, scraper: str | None = None) -> str:
+    return f"{type_}/{scraper}" if scraper else type_
+
+
+def _fallback_source(source: SourceConfig) -> SourceConfig:
+    """The fallback as its own SourceConfig: same id/name/windows, the fallback's type + keys.
+
+    Primary-only keys (url, scraper, ...) are deliberately not carried over."""
+    return SourceConfig(
+        id=source.id,
+        name=source.name,
+        topics=source.topics,
+        lookback_days=source.lookback_days,
+        silent_after_days=source.silent_after_days,
+        enabled=source.enabled,
+        **(source.fallback or {}),
+    )
+
+
+def run_fetcher(source: SourceConfig, since: datetime) -> FetchResult:
+    """Run the source's fetcher; never raises.
+
+    If the primary fetch fails (exception or ok=False) and ``source.fallback`` is set, run that
+    once. A fallback that succeeds gives an ok result (source_id unchanged) with a warning naming
+    the primary error, so the digest shows "degraded" instead of "failed"; if it fails too the
+    result is not ok and carries both errors. Claude calls of both attempts are kept.
+    """
+    start = time.monotonic()
+    result = _run_one(source, since)
+    if result.ok or not source.fallback:
+        return result
+
+    primary_label = _fetcher_label(source.type, getattr(source, "scraper", None))
+    primary_error = result.error or "unknown error"
+    try:
+        fb_source = _fallback_source(source)
+    except Exception as e:  # noqa: BLE001 - a bad fallback config must not raise either
+        fb = FetchResult(source_id=source.id, items=[], ok=False, error=f"invalid fallback config: {e}")
+    else:
+        fb = _run_one(fb_source, since)
+    fb_label = _fetcher_label(
+        str(source.fallback.get("type")), source.fallback.get("scraper")
+    )
+    calls = list(result.calls) + list(fb.calls)
+
+    if fb.ok:
+        fb.warnings = [
+            f"primary ({primary_label}) failed: {primary_error}; used fallback ({fb_label})",
+            *fb.warnings,
+        ]
+        fb.calls = calls
+        fb.source_id = source.id
+        fb.duration_s = time.monotonic() - start
+        return fb
+    return FetchResult(
+        source_id=source.id,
+        items=[],
+        ok=False,
+        error=f"primary ({primary_label}) failed: {primary_error}; fallback ({fb_label}) failed: {fb.error}",
+        duration_s=time.monotonic() - start,
+        calls=calls,
+    )

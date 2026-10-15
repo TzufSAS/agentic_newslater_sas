@@ -68,7 +68,7 @@ class LegacyScraperFetcher:
 
             lookback_days = max(1, math.ceil((now - since).total_seconds() / 86400))
             channel = {"name": source.name, "url": source.url, "source": source.name}
-            articles = youtube_scraper._scrape_channel_videos(channel, lookback_days)
+            articles = youtube_scraper._scrape_channel_videos(channel, lookback_days, strict=True)
         else:
             raise ValueError(f"unknown legacy scraper {scraper!r} for source {source.id!r}")
 

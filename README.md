@@ -12,10 +12,12 @@ Defined in `sources.yaml` (`enabled: false` or a commented entry = off):
 |---|---|---|
 | `sas-blogs` | SAS Blogs, all topics | legacy HTML scraper |
 | `sas-communities` | SAS Communities Library (alert after 7 quiet days) | legacy scraper with headless Chromium (Playwright) |
-| `yt-sassoftware` | YouTube @SASSoftware | channel Atom feed |
-| `yt-sasusers` | YouTube @SASUsers | channel Atom feed |
-| `yt-davidweik` | YouTube @DavidWeik (alert after 60 quiet days) | channel Atom feed |
+| `yt-sassoftware` | YouTube @SASSoftware | channel Atom feed, fallback: channel-page scraper |
+| `yt-sasusers` | YouTube @SASUsers | channel Atom feed, fallback: channel-page scraper |
+| `yt-davidweik` | YouTube @DavidWeik (alert after 60 quiet days) | channel Atom feed, fallback: channel-page scraper |
 | `gh-sassoftware` | GitHub `sassoftware`: all public, non-archived, non-fork repos; one item per repo per complete UTC day; commit messages only (PR merge commits show as `PR #N: title`; bots and other merges dropped) | GitHub REST API (`GITHUB_TOKEN` optional) |
+
+A source may set `fallback: {type: ..., <keys>}` (one level), tried when its primary fetch fails; the digest then shows a "degraded" alert instead of "failed". The YouTube sources use it: Atom feed first, channel-page scraper (`youtube_page`) as fallback.
 
 "What's New in SAS Viya" was evaluated and is not used: documentation.sas.com serves a bot
 challenge and its robots.txt disallows unnamed crawlers. The `claude_extract` fetcher type

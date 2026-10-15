@@ -144,3 +144,32 @@ def test_cli_enrich_options(monkeypatch, capsys):
     monkeypatch.setenv("DIGEST_FALLBACK_MODEL", "")
     assert cli._enrich_options(_args(), prof).fallback_model is None
     assert "sk-test-not-real" not in capsys.readouterr().err
+
+
+def test_nested_fallback_mapping_accepted(tmp_path):
+    p = _write(tmp_path, """
+sources:
+  - {id: a, name: A, type: rss, url: "http://a", fallback: {type: scraper, scraper: youtube_page, url: "http://b"}}
+  - id: b
+    name: B
+    type: rss
+""")
+    a, b = load_registry(p)
+    assert a.fallback == {"type": "scraper", "scraper": "youtube_page", "url": "http://b"}
+    assert b.fallback is None
+
+
+def test_bad_fallback_rejected(tmp_path):
+    with pytest.raises(ValueError, match="fallback"):
+        load_registry(_write(tmp_path, "sources:\n  - {id: a, name: A, type: rss, fallback: {url: x}}"))
+
+
+def test_repo_sources_youtube_have_page_fallback():
+    from pathlib import Path
+
+    by_id = {s.id: s for s in load_registry(Path(__file__).parent.parent / "sources.yaml")}
+    for sid, handle in [("yt-sassoftware", "SASSoftware"), ("yt-sasusers", "SASUsers"), ("yt-davidweik", "DavidWeik")]:
+        assert by_id[sid].type == "rss"
+        assert by_id[sid].fallback == {
+            "type": "scraper", "scraper": "youtube_page", "url": f"https://www.youtube.com/@{handle}/videos",
+        }
