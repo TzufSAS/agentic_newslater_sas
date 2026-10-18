@@ -41,6 +41,13 @@ class FetchResult:
     # Claude calls made while fetching (claude_extract), one dict per request with the shape
     # of digest.enrich.CallRecord.as_dict(). The pipeline adds their tokens/cost to the run.
     calls: list[dict] = field(default_factory=list)
+    # Did the source's primary fetcher succeed? None = same as ``ok`` (no fallback involved).
+    # run_fetcher sets False when the primary failed, whether or not a fallback then succeeded;
+    # the store keeps it per run (source_runs.primary_ok) to tell how long a primary has been down.
+    primary_ok: bool | None = None
+    # Set by run_fetcher when the primary failed and the fallback produced this (ok) result.
+    fallback_used: bool = False
+    primary_error: str | None = None
 
 
 class SourceConfig(pydantic.BaseModel):
@@ -57,6 +64,9 @@ class SourceConfig(pydantic.BaseModel):
     # Optional single fallback fetch used when the primary fails: {type: ..., <type-specific keys>}.
     # See run_fetcher. One level only.
     fallback: dict[str, Any] | None = None
+    # A fallback that succeeds raises no alert (it is only logged in the run stats) until the
+    # primary has failed on every run for this many calendar days; then a "degraded" alert.
+    fallback_alert_after_days: int = pydantic.Field(default=7, ge=1)
 
     @pydantic.field_validator("fallback")
     @classmethod
@@ -132,16 +142,42 @@ def _fallback_source(source: SourceConfig) -> SourceConfig:
     )
 
 
+# How fetchers are named in "primary unavailable" alerts; anything else uses its type/scraper label.
+_KIND_NAMES = {
+    "rss": "feed",
+    "scraper/youtube_page": "channel-page",
+    "scraper/sas_blogs": "blog-page",
+    "scraper/sas_communities": "library-page",
+}
+
+
+def kind_name(type_: str, scraper: str | None = None) -> str:
+    label = _fetcher_label(type_, scraper)
+    return _KIND_NAMES.get(label, label)
+
+
+def fallback_unavailable_message(source: SourceConfig, days: int) -> str:
+    """Alert text for a primary that has been failing for ``days`` days while the fallback works,
+    e.g. "Feed unavailable for 7 days; using the channel-page fallback"."""
+    primary = kind_name(source.type, getattr(source, "scraper", None))
+    fb = source.fallback or {}
+    fallback = kind_name(str(fb.get("type")), fb.get("scraper"))
+    return f"{primary[:1].upper()}{primary[1:]} unavailable for {days} day{'s' if days != 1 else ''}; using the {fallback} fallback"
+
+
 def run_fetcher(source: SourceConfig, since: datetime) -> FetchResult:
     """Run the source's fetcher; never raises.
 
     If the primary fetch fails (exception or ok=False) and ``source.fallback`` is set, run that
-    once. A fallback that succeeds gives an ok result (source_id unchanged) with a warning naming
-    the primary error, so the digest shows "degraded" instead of "failed"; if it fails too the
-    result is not ok and carries both errors. Claude calls of both attempts are kept.
+    once. A fallback that succeeds gives an ok result (source_id unchanged) with
+    ``fallback_used=True``, ``primary_ok=False`` and ``primary_error`` set; its warnings are only
+    the fallback's own, so a working fallback alone raises no alert (the pipeline alerts once the
+    primary has been down for ``fallback_alert_after_days``). If the fallback fails too the result
+    is not ok and carries both errors. Claude calls of both attempts are kept.
     """
     start = time.monotonic()
     result = _run_one(source, since)
+    result.primary_ok = result.ok
     if result.ok or not source.fallback:
         return result
 
@@ -159,10 +195,9 @@ def run_fetcher(source: SourceConfig, since: datetime) -> FetchResult:
     calls = list(result.calls) + list(fb.calls)
 
     if fb.ok:
-        fb.warnings = [
-            f"primary ({primary_label}) failed: {primary_error}; used fallback ({fb_label})",
-            *fb.warnings,
-        ]
+        fb.primary_ok = False
+        fb.fallback_used = True
+        fb.primary_error = primary_error
         fb.calls = calls
         fb.source_id = source.id
         fb.duration_s = time.monotonic() - start
@@ -174,4 +209,5 @@ def run_fetcher(source: SourceConfig, since: datetime) -> FetchResult:
         error=f"primary ({primary_label}) failed: {primary_error}; fallback ({fb_label}) failed: {fb.error}",
         duration_s=time.monotonic() - start,
         calls=calls,
+        primary_ok=False,
     )

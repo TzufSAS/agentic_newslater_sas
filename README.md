@@ -17,7 +17,9 @@ Defined in `sources.yaml` (`enabled: false` or a commented entry = off):
 | `yt-davidweik` | YouTube @DavidWeik (alert after 60 quiet days) | channel Atom feed, fallback: channel-page scraper |
 | `gh-sassoftware` | GitHub `sassoftware`: all public, non-archived, non-fork repos; one item per repo per complete UTC day; commit messages only (PR merge commits show as `PR #N: title`; bots and other merges dropped) | GitHub REST API (`GITHUB_TOKEN` optional) |
 
-A source may set `fallback: {type: ..., <keys>}` (one level), tried when its primary fetch fails; the digest then shows a "degraded" alert instead of "failed". The YouTube sources use it: Atom feed first, channel-page scraper (`youtube_page`) as fallback.
+A source may set `fallback: {type: ..., <keys>}` (one level), tried when its primary fetch fails. A fallback that works raises no alert: the run stats record it (`stats.sources.<id>.fallback_used`, `primary_error`, `primary_failing_days`), and the digest shows a "degraded" alert only once the primary has failed on every run for `fallback_alert_after_days` calendar days (default 7), e.g. "Feed unavailable for 7 days; using the channel-page fallback". If the fallback fails too, the alert is "failed". The YouTube sources use it: Atom feed first (retried on 404/429/5xx/timeouts, `retries` default 2), channel-page scraper (`youtube_page`) as fallback.
+
+Debugging a scraper: with `DIGEST_DEBUG_DIR=<dir>` (workflow: run it manually with `debug: true`, which saves to `out/debug` inside the run artifact) the Communities scraper saves each rendered page (`communities_p<n>.html`) and `communities_meta.json`, and the YouTube page scraper saves each channel page (`youtube_<handle>.html`).
 
 "What's New in SAS Viya" was evaluated and is not used: documentation.sas.com serves a bot
 challenge and its robots.txt disallows unnamed crawlers. The `claude_extract` fetcher type

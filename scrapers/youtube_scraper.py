@@ -21,7 +21,7 @@ from config import (
     YOUTUBE_LOOKBACK_DAYS,
     YOUTUBE_MAX_ITEMS_PER_CHANNEL,
 )
-from scrapers import Article
+from scrapers import Article, debug_dir, save_debug
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +41,15 @@ def _normalize_channel_url(url: str) -> str:
     if url.endswith("/"):
         url = url[:-1]
     return url
+
+
+def _channel_handle(url: str, fallback: str = "") -> str:
+    """"SASSoftware" for https://www.youtube.com/@SASSoftware/videos (for debug file names)."""
+    m = re.search(r"/@([^/?#]+)", url or "")
+    if m:
+        return m.group(1)
+    m = re.search(r"/(?:channel|c|user)/([^/?#]+)", url or "")
+    return m.group(1) if m else (fallback or "channel")
 
 
 def _parse_published_date(published: str) -> Optional[datetime]:
@@ -301,6 +310,8 @@ def _scrape_channel_videos(channel: Dict, lookback_days: int, strict: bool = Fal
     channel_page = _normalize_channel_url(url)
     try:
         page_resp = requests.get(channel_page, headers=HEADERS, timeout=REQUEST_TIMEOUT)
+        if debug_dir() is not None:  # $DIGEST_DEBUG_DIR: keep the page as served (even an error page)
+            save_debug(f"youtube_{_channel_handle(channel_page, channel_name)}.html", page_resp.text or "")
         page_resp.raise_for_status()
     except Exception as e:
         logger.warning(f"Failed to fetch channel page: {channel_page} ({e})")

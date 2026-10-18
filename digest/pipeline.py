@@ -24,7 +24,7 @@ from digest import enrich as enrich_mod
 from digest.compose import render, subject as make_subject
 from digest.models import Digest, DigestItem, SourceAlert
 from digest.registry import Profile
-from digest.sources.base import RawItem, SourceConfig, run_fetcher
+from digest.sources.base import RawItem, SourceConfig, fallback_unavailable_message, run_fetcher
 from digest.send import Sender
 from digest.store import RUN_MODES, Enrichment, Score, SendRecord, Store
 
@@ -358,10 +358,30 @@ def run_pipeline(
             alerts.append(SourceAlert(source.id, source.name, "failed", _truncate(result.error)))
             continue
 
-        if result.warnings:
-            logger.warning("source %s degraded: %s", source.id, "; ".join(result.warnings))
+        degraded = list(result.warnings)
+        if result.fallback_used:
+            # A working fallback is not news for the reader: log it in the run stats and alert
+            # only once the primary has failed on every run for fallback_alert_after_days days.
+            stat["fallback_used"] = True
+            stat["primary_error"] = _truncate(result.primary_error, 1000)
+            try:
+                days = store.days_primary_failing(source.id, now, include_dry_runs=dry_run)
+            except Exception:  # noqa: BLE001
+                logger.exception("store error counting primary failures of source %s", source.id)
+                days = None
+            stat["primary_failing_days"] = days
+            logger.info(
+                "source %s: primary failed (%s); used the fallback (primary failing for %s day(s), alert after %d)",
+                source.id, _truncate(result.primary_error), days, source.fallback_alert_after_days,
+            )
+            if days is not None and days >= source.fallback_alert_after_days:
+                msg = fallback_unavailable_message(source, days)
+                degraded.insert(0, f"{msg} (last error: {_truncate(result.primary_error, 120)})")
+
+        if degraded:
+            logger.warning("source %s degraded: %s", source.id, "; ".join(degraded))
             alerts.append(
-                SourceAlert(source.id, source.name, "degraded", _truncate("; ".join(result.warnings)))
+                SourceAlert(source.id, source.name, "degraded", _truncate("; ".join(degraded)))
             )
 
         try:

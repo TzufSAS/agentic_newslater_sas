@@ -225,14 +225,26 @@ def test_recency_with_since():
     assert communities_scraper._is_recent_date("2 days ago") is False
 
 
-def install_fake_playwright(monkeypatch, pages: dict, fail=False):
-    visited: list[str] = []
+def install_fake_playwright(monkeypatch, pages: dict, fail=False, title="SAS Support Communities"):
+    visited = _Visited()
+    contexts: list[dict] = []
 
     class Page:
         def goto(self, url, wait_until=None, timeout=None):
             visited.append(url)
             if fail:
                 raise TimeoutError("navigation timeout")
+            return types.SimpleNamespace(status=200)
+
+        @property
+        def url(self):
+            return visited[-1]
+
+        def title(self):
+            return title
+
+        def evaluate(self, script):
+            return {"timezone": "UTC", "locale": "en-US"}
 
         def wait_for_timeout(self, ms):
             pass
@@ -245,6 +257,7 @@ def install_fake_playwright(monkeypatch, pages: dict, fail=False):
 
     class Browser:
         def new_context(self, **kw):
+            contexts.append(kw)
             return types.SimpleNamespace(new_page=Page)
 
         def close(self):
@@ -260,7 +273,14 @@ def install_fake_playwright(monkeypatch, pages: dict, fail=False):
     mod.sync_playwright = sync_playwright
     monkeypatch.setitem(sys.modules, "playwright", types.ModuleType("playwright"))
     monkeypatch.setitem(sys.modules, "playwright.sync_api", mod)
+    visited.contexts = contexts
     return visited
+
+
+class _Visited(list):
+    """Visited URLs, plus ``contexts``: the kwargs of each browser.new_context call."""
+
+    contexts: list
 
 
 BASE = "https://communities.sas.com/t5/SAS-Communities-Library/tkb-p/library"
@@ -345,6 +365,100 @@ def test_communities_strict_when_playwright_missing(monkeypatch):
     assert communities_scraper.scrape_communities() == []
     with pytest.raises(RuntimeError, match="Playwright is not installed"):
         communities_scraper.scrape_communities(strict=True)
+
+
+def test_communities_browser_context_has_fixed_timezone_and_locale(monkeypatch):
+    visited = install_fake_playwright(monkeypatch, {BASE: COMMUNITIES_RENDERED})
+    communities_scraper.scrape_communities(since=datetime(2026, 10, 1, tzinfo=UTC), max_pages=1)
+    (ctx,) = visited.contexts
+    assert ctx["timezone_id"] == "UTC" and ctx["locale"] == "en-US"
+
+
+BOT_PAGE = "<html><head><title>Just a moment...</title></head><body>Checking your browser</body></html>"
+
+
+def test_communities_strict_raises_when_page_has_no_article_links(monkeypatch):
+    install_fake_playwright(monkeypatch, {BASE: BOT_PAGE}, title="Just a moment...")
+    assert communities_scraper.scrape_communities(since=datetime(2026, 10, 1, tzinfo=UTC)) == []  # legacy: silent
+    with pytest.raises(RuntimeError, match=r"page loaded but no articles found .*title='Just a moment\.\.\.'"):
+        communities_scraper.scrape_communities(since=datetime(2026, 10, 1, tzinfo=UTC), strict=True)
+
+
+def test_communities_strict_raises_when_no_article_is_dated(monkeypatch):
+    import re as _re
+
+    # The Oct 2026 layout with the date spans removed / reworded: links exist, no date parses.
+    undated = _re.sub(r'<span class="local-friendly-date"[^>]*>.*?</span>', "<span>sometime</span>",
+                      COMMUNITIES_RENDERED, flags=_re.S)
+    undated = _re.sub(r"\d{1,2}-\d{1,2}-\d{4}", "soon", undated)
+    install_fake_playwright(monkeypatch, {BASE: undated})
+    assert communities_scraper.scrape_communities(since=datetime(2026, 10, 1, tzinfo=UTC)) == []
+    with pytest.raises(RuntimeError, match=r"article links but no dated articles .*title='SAS Support Communities'"):
+        communities_scraper.scrape_communities(since=datetime(2026, 10, 1, tzinfo=UTC), strict=True)
+
+
+def test_communities_strict_dated_but_out_of_window_is_ok(monkeypatch):
+    visited = install_fake_playwright(monkeypatch, {BASE: COMMUNITIES_RENDERED})
+    # every post in the fixture is from Oct 2026; a window starting in November is a quiet day
+    arts = communities_scraper.scrape_communities(since=datetime(2026, 11, 1, tzinfo=UTC), strict=True)
+    assert arts == [] and visited == [BASE]
+
+
+def test_communities_strict_ok_page_still_returns_articles(monkeypatch):
+    install_fake_playwright(monkeypatch, {BASE: COMMUNITIES_RENDERED})
+    arts = communities_scraper.scrape_communities(since=datetime(2026, 10, 11, tzinfo=UTC), strict=True)
+    assert len(arts) == 2
+
+
+# --------------------------------------------------------------- debug capture
+
+
+def test_communities_debug_capture_only_when_env_set(monkeypatch, tmp_path):
+    import json
+
+    debug = tmp_path / "debug"
+    install_fake_playwright(monkeypatch, {BASE: COMMUNITIES_RENDERED})
+    communities_scraper.scrape_communities(since=datetime(2026, 10, 1, tzinfo=UTC), max_pages=1, strict=True)
+    assert not debug.exists()
+
+    monkeypatch.setenv("DIGEST_DEBUG_DIR", str(debug))
+    communities_scraper.scrape_communities(since=datetime(2026, 10, 1, tzinfo=UTC), max_pages=1, strict=True)
+    assert sorted(p.name for p in debug.iterdir()) == ["communities_meta.json", "communities_p1.html"]
+    assert (debug / "communities_p1.html").read_text(encoding="utf-8") == COMMUNITIES_RENDERED
+    meta = json.loads((debug / "communities_meta.json").read_text(encoding="utf-8"))
+    (pg,) = meta["pages"]
+    assert pg["final_url"] == BASE and pg["title"] == "SAS Support Communities" and pg["http_status"] == 200
+    assert pg["ta_p_links"] > 0 and pg["dated_links"] > 0
+    assert pg["date_spans"][0]["title"].strip("\u200e") == "10-12-2026 04:01 PM"
+    assert len(pg["date_spans"]) <= 5 and pg["matched_dates"][0] == "10-12-2026"
+    assert meta["browser"] == {"timezone": "UTC", "locale": "en-US"}
+    assert meta["context"] == {"timezone_id": "UTC", "locale": "en-US"}
+
+
+def test_communities_debug_capture_written_before_strict_raise(monkeypatch, tmp_path):
+    import json
+
+    monkeypatch.setenv("DIGEST_DEBUG_DIR", str(tmp_path))
+    install_fake_playwright(monkeypatch, {BASE: BOT_PAGE}, title="Just a moment...")
+    with pytest.raises(RuntimeError, match="no articles found"):
+        communities_scraper.scrape_communities(strict=True)
+    assert (tmp_path / "communities_p1.html").read_text(encoding="utf-8") == BOT_PAGE
+    meta = json.loads((tmp_path / "communities_meta.json").read_text(encoding="utf-8"))
+    assert meta["pages"][0]["ta_p_links"] == 0 and meta["pages"][0]["title"] == "Just a moment..."
+
+
+def test_save_debug_never_raises(monkeypatch, tmp_path):
+    import scrapers
+
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    monkeypatch.setenv("DIGEST_DEBUG_DIR", str(blocker / "sub"))  # parent is a file: mkdir fails
+    scrapers.save_debug("x.html", "content")  # logged, not raised
+    monkeypatch.setenv("DIGEST_DEBUG_DIR", "  ")
+    assert scrapers.debug_dir() is None
+    monkeypatch.setenv("DIGEST_DEBUG_DIR", str(tmp_path / "d"))
+    scrapers.save_debug("../../escape.html", "c")
+    assert [p.name for p in (tmp_path / "d").iterdir()] == ["_.._escape.html"]
 
 
 # --------------------------------------------------------------- youtube
@@ -479,3 +593,33 @@ def test_youtube_strict_keeps_video_whose_page_failed(yt_get):
     (art,) = youtube_scraper._scrape_channel_videos(CHANNEL, 0, strict=True)
     assert art.url == "https://www.youtube.com/watch?v=lH0SV5k5Cc0"
     assert art.title.startswith("E105") and art.author == "SAS Software"
+
+
+def test_youtube_debug_capture_only_when_env_set(yt_get, monkeypatch, tmp_path):
+    routes, _ = yt_get
+    routes[CHANNEL["url"]] = FakeResponse(YT_LOCKUP_HTML)
+    youtube_scraper._scrape_channel_videos(CHANNEL, 0, strict=True)
+    assert list(tmp_path.iterdir()) == []
+
+    monkeypatch.setenv("DIGEST_DEBUG_DIR", str(tmp_path / "dbg"))
+    youtube_scraper._scrape_channel_videos(CHANNEL, 0, strict=True)
+    assert [p.name for p in (tmp_path / "dbg").iterdir()] == ["youtube_SASSoftware.html"]
+    assert (tmp_path / "dbg" / "youtube_SASSoftware.html").read_text(encoding="utf-8") == YT_LOCKUP_HTML
+
+
+def test_youtube_debug_capture_keeps_error_page(yt_get, monkeypatch, tmp_path):
+    monkeypatch.setenv("DIGEST_DEBUG_DIR", str(tmp_path))
+    routes, _ = yt_get
+    routes[CHANNEL["url"]] = FakeResponse("<html>consent wall</html>", status=403)
+    with pytest.raises(RuntimeError, match="channel page request failed"):
+        youtube_scraper._scrape_channel_videos(CHANNEL, 2, strict=True)
+    assert (tmp_path / "youtube_SASSoftware.html").read_text(encoding="utf-8") == "<html>consent wall</html>"
+
+
+@pytest.mark.parametrize("url, handle", [
+    ("https://www.youtube.com/@DavidWeik/videos", "DavidWeik"),
+    ("https://www.youtube.com/channel/UCnWSs3FDzdvJF8G4HuiteAw/videos", "UCnWSs3FDzdvJF8G4HuiteAw"),
+    ("https://example.com/x", "Fallback"),
+])
+def test_youtube_channel_handle(url, handle):
+    assert youtube_scraper._channel_handle(url, "Fallback") == handle

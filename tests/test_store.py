@@ -264,22 +264,22 @@ def meta(s: Store, key: str) -> str | None:
     return row["value"] if row else None
 
 
-def test_new_db_is_v4_with_deliveries_and_canon_version(store):
-    assert SCHEMA_VERSION == 4
-    assert meta(store, "schema_version") == "4"
+def test_new_db_is_current_with_deliveries_and_canon_version(store):
+    assert SCHEMA_VERSION == 5
+    assert meta(store, "schema_version") == "5"
     assert meta(store, "canon_version") == str(CANON_VERSION)
     tables = {r[0] for r in store._conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert "deliveries" in tables
 
 
-def test_migrates_v1_db_to_v4(tmp_path):
+def test_migrates_v1_db_to_current(tmp_path):
     path = tmp_path / "v1.db"
     conn = sqlite3.connect(path)
     conn.executescript(V1_SCHEMA)
     conn.close()
 
     with Store(path) as s:
-        assert meta(s, "schema_version") == "4"
+        assert meta(s, "schema_version") == "5"
         assert meta(s, "canon_version") == str(CANON_VERSION)
         # v1 items survive and are simply undelivered
         assert [i.url for i in s.undelivered_items("me", day(-1))] == ["https://example.com/old"]
@@ -287,7 +287,7 @@ def test_migrates_v1_db_to_v4(tmp_path):
         assert s.mark_delivered("me", r, ["https://example.com/old"], day(1)) == 1
         assert s.undelivered_items("me", day(-1)) == []
     with Store(path) as s:  # reopening a migrated DB is a no-op
-        assert meta(s, "schema_version") == "4"
+        assert meta(s, "schema_version") == "5"
         assert s.undelivered_items("me", day(-1)) == []
 
 
@@ -419,7 +419,7 @@ UPDATE meta SET value = '2' WHERE key = 'schema_version';
 """
 
 
-def test_migrates_v2_db_to_v4(tmp_path, caplog):
+def test_migrates_v2_db_to_current(tmp_path, caplog):
     import logging
 
     from digest.store import Enrichment, Score
@@ -432,7 +432,7 @@ def test_migrates_v2_db_to_v4(tmp_path, caplog):
     with caplog.at_level(logging.INFO):
         s = Store(path)
     with s:
-        assert meta(s, "schema_version") == "4"
+        assert meta(s, "schema_version") == "5"
         assert "from v2 to v3" in caplog.text
         # the existing delivery survives and counts as shown
         row = s._conn.execute("SELECT shown FROM deliveries WHERE item_url = 'https://example.com/delivered'").fetchone()
@@ -445,7 +445,7 @@ def test_migrates_v2_db_to_v4(tmp_path, caplog):
         )
         assert s.get_scores("me", ["https://example.com/old"])["https://example.com/old"].score == 2
     with Store(path) as s:  # reopening is a no-op
-        assert meta(s, "schema_version") == "4"
+        assert meta(s, "schema_version") == "5"
         assert s.get_enrichment(["https://example.com/old"])["https://example.com/old"].description == "D"
 
 
@@ -495,3 +495,159 @@ def test_mark_delivered_shown_flag(store):
     assert rows == {urls[0]: 1, urls[1]: 0, urls[2]: 0}
     store.mark_delivered("you", r, urls[:1], day(1))  # default: shown
     assert store._conn.execute("SELECT shown FROM deliveries WHERE profile_id = 'you'").fetchone()["shown"] == 1
+
+
+# ---------------------------------------------------------------- schema v5: primary_ok
+
+
+def fb_result(source_id: str, items=()) -> FetchResult:
+    """The primary failed, the fallback worked (as run_fetcher returns it)."""
+    return FetchResult(source_id=source_id, items=list(items), ok=True, primary_ok=False,
+                       fallback_used=True, primary_error="HTTPError: 404")
+
+
+def fetch_on(s: Store, at: datetime, result: FetchResult, dry_run: bool = False) -> None:
+    r = s.start_run(at, dry_run=dry_run)
+    s.record_fetch(r, result, at)
+
+
+def primary_ok_rows(s: Store, source_id: str) -> list:
+    return [r[0] for r in s._conn.execute(
+        "SELECT primary_ok FROM source_runs WHERE source_id = ? ORDER BY id", (source_id,))]
+
+
+def test_record_fetch_stores_primary_ok(store):
+    fetch_on(store, day(0), ok_result("s1", []))
+    fetch_on(store, day(1), fail_result("s1"))
+    fetch_on(store, day(2), fb_result("s1"))
+    fetch_on(store, day(3), FetchResult("s1", [], ok=False, error="both", primary_ok=False))
+    assert primary_ok_rows(store, "s1") == [1, 0, 0, 0]
+    assert store.source_health("s1").last_ok_at == day(2)  # the fallback run counts as a success
+
+
+def test_days_primary_failing(store):
+    at = lambda d, h=4: T0.replace(hour=h, minute=10) + timedelta(days=d)  # noqa: E731
+    assert store.days_primary_failing("s1", at(0)) == 0  # no runs
+    fetch_on(store, at(0), ok_result("s1", []))
+    assert store.days_primary_failing("s1", at(0)) == 0
+    fetch_on(store, at(1), fb_result("s1"))
+    assert store.days_primary_failing("s1", at(1)) == 1
+    fetch_on(store, at(2), fail_result("s1"))  # fallback failed too: still a primary failure
+    fetch_on(store, at(3), fb_result("s1"))
+    assert store.days_primary_failing("s1", at(3)) == 3
+    # calendar days, not 24h periods: a later run the same day is still day 3, the next morning day 4
+    assert store.days_primary_failing("s1", at(3, 23)) == 3
+    assert store.days_primary_failing("s1", at(4, 1)) == 4
+    # one primary success resets the streak
+    fetch_on(store, at(3, 9), ok_result("s1", []))
+    assert store.days_primary_failing("s1", at(3, 9)) == 0
+    fetch_on(store, at(4), fb_result("s1"))
+    assert store.days_primary_failing("s1", at(4)) == 1
+    assert store.days_primary_failing("other", at(4)) == 0  # per source
+
+
+def test_days_primary_failing_can_ignore_dry_runs(store):
+    fetch_on(store, day(0), fb_result("s1"))
+    fetch_on(store, day(1), ok_result("s1", []), dry_run=True)  # a dry run where the primary worked
+    fetch_on(store, day(2), fb_result("s1"))
+    assert store.days_primary_failing("s1", day(2)) == 1
+    assert store.days_primary_failing("s1", day(2), include_dry_runs=False) == 3
+
+
+def _v4_db(path) -> None:
+    """A database exactly as the v4 code left it, with a pre-v5 fallback run in its history."""
+    import json
+
+    from digest import store as store_mod
+
+    conn = sqlite3.connect(path)
+    conn.executescript(store_mod._SCHEMA + store_mod._DELIVERIES + store_mod._V3 + store_mod._V4)
+    stats_ok = {"sources": {"yt": {"ok": True, "warnings": []}, "blogs": {"ok": True, "warnings": []}}}
+    stats_fb = {"sources": {
+        "yt": {"ok": True, "warnings": [
+            "primary (rss) failed: HTTPError: 404 Client Error: Not Found for url: "
+            "https://www.youtube.com/feeds/videos.xml?channel_id=X; used fallback (scraper/youtube_page)",
+        ]},
+        "blogs": {"ok": True, "warnings": ["1 of 2 requests failed: https://blogs.sas.com/x"]},
+    }}
+    conn.executescript(f"""
+        INSERT INTO meta VALUES ('schema_version', '4'), ('canon_version', '{CANON_VERSION}'), ('db_kind', 'live');
+        INSERT INTO runs(started_at, dry_run, mode, status, stats_json) VALUES
+            ('2026-10-14T04:10:00.000000+00:00', 0, 'send', 'ok', '{json.dumps(stats_ok)}'),
+            ('2026-10-15T04:10:00.000000+00:00', 0, 'send', 'ok', '{json.dumps(stats_fb)}'),
+            ('2026-10-16T04:10:00.000000+00:00', 0, 'send', 'partial', NULL);
+        INSERT INTO source_runs(run_id, source_id, fetched_at, ok, error, item_count) VALUES
+            (1, 'yt', '2026-10-14T04:10:00.000000+00:00', 1, NULL, 3),
+            (1, 'blogs', '2026-10-14T04:10:00.000000+00:00', 1, NULL, 2),
+            (2, 'yt', '2026-10-15T04:10:00.000000+00:00', 1, NULL, 1),
+            (2, 'blogs', '2026-10-15T04:10:00.000000+00:00', 1, NULL, 2),
+            (3, 'yt', '2026-10-16T04:10:00.000000+00:00', 0, 'both failed', 0),
+            (3, 'blogs', '2026-10-16T04:10:00.000000+00:00', 1, NULL, 2);
+    """)
+    conn.close()
+
+
+def test_migrates_v4_db_to_v5(tmp_path, caplog):
+    import logging
+
+    path = tmp_path / "digest.db"
+    _v4_db(path)
+    with caplog.at_level(logging.INFO):
+        s = Store(path)
+    with s:
+        assert meta(s, "schema_version") == "5"
+        assert "from v4 to v5 (1 earlier fallback run(s)" in caplog.text
+        assert s.db_kind == "live"
+        # ok rows -> 1, failed rows -> 0, the pre-v5 fallback run (found via its warning) -> 0;
+        # another source's ordinary warning on the same run does not count
+        assert primary_ok_rows(s, "yt") == [1, 0, 0]
+        assert primary_ok_rows(s, "blogs") == [1, 1, 1]
+        now = datetime(2026, 10, 17, 4, 10, tzinfo=UTC)
+        assert s.days_primary_failing("yt", now) == 3  # since Oct 15, inclusive
+        assert s.days_primary_failing("blogs", now) == 0
+        # history is otherwise untouched
+        assert s.source_health("yt").last_ok_at == datetime(2026, 10, 15, 4, 10, tzinfo=UTC)
+        assert s._conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 3
+        with pytest.raises(sqlite3.IntegrityError):
+            s._conn.execute("UPDATE source_runs SET primary_ok = 7 WHERE id = 1")
+        fetch_on(s, now, fb_result("yt"))
+        assert s.days_primary_failing("yt", now) == 3
+    with Store(path) as s:  # reopening is a no-op
+        assert meta(s, "schema_version") == "5"
+        assert primary_ok_rows(s, "yt") == [1, 0, 0, 0]
+        assert s._conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
+def test_v5_migration_is_all_or_nothing(tmp_path, monkeypatch):
+    from digest import store as store_mod
+
+    path = tmp_path / "digest.db"
+    _v4_db(path)
+
+    class Boom:
+        def match(self, _):
+            raise RuntimeError("crash halfway")
+
+    monkeypatch.setattr(store_mod, "_LEGACY_FALLBACK_WARNING", Boom())
+    with pytest.raises(RuntimeError, match="crash halfway"):
+        Store(path)
+    conn = sqlite3.connect(path)
+    try:
+        assert conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0] == "4"
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(source_runs)")]
+        assert "primary_ok" not in cols  # the ALTER TABLE was rolled back too
+    finally:
+        conn.close()
+    monkeypatch.undo()
+    with Store(path) as s:  # and the migration simply runs again
+        assert meta(s, "schema_version") == "5"
+        assert primary_ok_rows(s, "yt") == [1, 0, 0]
+
+
+def test_new_db_has_primary_ok_like_a_migrated_one(tmp_path):
+    with Store(tmp_path / "new.db") as s:
+        new_cols = [tuple(r)[1:] for r in s._conn.execute("PRAGMA table_info(source_runs)")]
+    _v4_db(tmp_path / "old.db")
+    with Store(tmp_path / "old.db") as s:
+        old_cols = [tuple(r)[1:] for r in s._conn.execute("PRAGMA table_info(source_runs)")]
+    assert new_cols == old_cols and new_cols[-1][0] == "primary_ok"

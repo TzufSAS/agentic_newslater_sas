@@ -10,9 +10,12 @@ sources:
   # installs the `browser` extra and Chromium). The library publishes most days.
   - {id: sas-communities, name: SAS Communities Library, type: scraper, scraper: sas_communities, url: "https://communities.sas.com/t5/SAS-Communities-Library/tkb-p/library", silent_after_days: 7}
 
-  # YouTube channels, via their Atom feeds. Since 2026-10-15 YouTube serves those feeds as 404, so each
-  # has `fallback`: if the feed fails, the channel page is scraped (youtube_page) and the digest shows a
-  # "degraded" alert instead of "failed". The feed stays primary, so it takes over again once it works.
+  # YouTube channels, via their Atom feeds. Since 2026-10-15 those feeds often return 404 in the early
+  # UTC morning (and 200 later the same day). The rss fetcher retries 404/429/5xx/timeouts (`retries`,
+  # default 2 extra attempts, `retry_backoff_s` default [2, 5]); if the feed still fails, `fallback`
+  # scrapes the channel page (youtube_page). A working fallback raises no alert (it is recorded in the
+  # run stats) until the feed has failed on every run for `fallback_alert_after_days` (default 7) days;
+  # then a "degraded" alert. The feed stays primary, so it takes over again once it works.
   # Official SAS Software channel
   - {id: yt-sassoftware, name: SAS Software (YouTube), type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCtOiaxdcY_6RsRUpBg_2LoQ", fallback: {type: scraper, scraper: youtube_page, url: "https://www.youtube.com/@SASSoftware/videos"}}
   # SAS Users channel (@SASUsers)
