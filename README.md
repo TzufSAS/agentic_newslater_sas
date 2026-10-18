@@ -12,12 +12,12 @@ Defined in `sources.yaml` (`enabled: false` or a commented entry = off):
 |---|---|---|
 | `sas-blogs` | SAS Blogs, all topics | legacy HTML scraper |
 | `sas-communities` | SAS Communities Library (alert after 7 quiet days); title from the URL slug, no author/snippet | `sitemap` fetcher on the `sitemap_library.xml.gz` that robots.txt advertises (the listing page is behind a Cloudflare challenge for datacenter IPs); fallback: legacy scraper with headless Chromium (Playwright), which works from residential IPs only |
-| `yt-sassoftware` | YouTube @SASSoftware | channel Atom feed, fallback: channel-page scraper |
-| `yt-sasusers` | YouTube @SASUsers | channel Atom feed, fallback: channel-page scraper |
-| `yt-davidweik` | YouTube @DavidWeik (alert after 60 quiet days) | channel Atom feed, fallback: channel-page scraper |
+| `yt-sassoftware` | YouTube @SASSoftware | channel-page scraper, fallback: channel Atom feed |
+| `yt-sasusers` | YouTube @SASUsers | channel-page scraper, fallback: channel Atom feed |
+| `yt-davidweik` | YouTube @DavidWeik (alert after 60 quiet days) | channel-page scraper, fallback: channel Atom feed |
 | `gh-sassoftware` | GitHub `sassoftware`: all public, non-archived, non-fork repos; one item per repo per complete UTC day; commit messages only (PR merge commits show as `PR #N: title`; bots and other merges dropped) | GitHub REST API (`GITHUB_TOKEN` optional) |
 
-A source may set `fallback: {type: ..., <keys>}` (one level), tried when its primary fetch fails. A fallback that works raises no alert: the run stats record it (`stats.sources.<id>.fallback_used`, `primary_error`, `primary_failing_days`), and the digest shows a "degraded" alert only once the primary has failed on every run for `fallback_alert_after_days` calendar days (default 7), e.g. "Feed unavailable for 7 days; using the channel-page fallback". If the fallback fails too, the alert is "failed". The YouTube sources use it: Atom feed first (retried on 404/429/5xx/timeouts, `retries` default 2), channel-page scraper (`youtube_page`) as fallback.
+A source may set `fallback: {type: ..., <keys>}` (one level), tried when its primary fetch fails. A fallback that works raises no alert: the run stats record it (`stats.sources.<id>.fallback_used`, `primary_error`, `primary_failing_days`), and the digest shows a "degraded" alert only once the primary has failed on every run for `fallback_alert_after_days` calendar days (default 7), e.g. "Feed unavailable for 7 days; using the channel-page fallback". If the fallback fails too, the alert is "failed". The YouTube sources use it: channel-page scraper (`youtube_page`) first, Atom feed (retried on 404/429/5xx/timeouts, `retries` default 2) as fallback. The feed was demoted because it returned 404 at every 04:10 UTC run from 2026-10-15.
 
 Debugging a scraper: with `DIGEST_DEBUG_DIR=<dir>` (workflow: run it manually with `debug: true`, which saves to `out/debug` inside the run artifact) the Communities fallback scraper saves each rendered page (`communities_p<n>.html`) and `communities_meta.json`, and the YouTube page scraper saves each channel page (`youtube_<handle>.html`).
 
