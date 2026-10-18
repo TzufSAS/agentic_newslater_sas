@@ -15,12 +15,15 @@ sources:
   # such an article can show up once as new (dedupe by URL prevents repeats). `fallback` is the headless-
   # Chromium listing scraper (legacy scraper, Playwright: the workflow installs the `browser` extra and
   # Chromium); it works from residential IPs and is expected to fail on GitHub, which is fine for a fallback.
-  # The library publishes most days.
+  # The library publishes most days. lookback_days 5: the sitemap is one request either way and dedupe
+  # makes the overlap free; it also recovers Oct 14-16 posts missed while the old scraper silently saw
+  # the challenge page and still reported "ok" (which moved this source's window forward).
   - id: sas-communities
     name: SAS Communities Library
     type: sitemap
     url: "https://communities.sas.com/sitemap_library.xml.gz"
     url_pattern: "^https://communities\\.sas\\.com/t5/SAS-Communities-Library/.+/ta-p/\\d+$"
+    lookback_days: 5
     silent_after_days: 7
     fallback: {type: scraper, scraper: sas_communities, url: "https://communities.sas.com/t5/SAS-Communities-Library/tkb-p/library"}
 
