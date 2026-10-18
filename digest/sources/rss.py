@@ -107,10 +107,10 @@ def parse_feed(content: bytes, source: SourceConfig, since: datetime) -> list[Ra
     return items
 
 
-def _is_transient(exc: Exception) -> bool:
+def _is_transient(exc: Exception, retry_status: frozenset[int] = _RETRY_STATUS) -> bool:
     if isinstance(exc, requests.HTTPError):
         status = getattr(exc.response, "status_code", None)
-        return status in _RETRY_STATUS or (isinstance(status, int) and 500 <= status < 600)
+        return status in retry_status or (isinstance(status, int) and 500 <= status < 600)
     return isinstance(exc, (requests.ConnectionError, requests.Timeout))
 
 
@@ -133,17 +133,20 @@ def _retry_settings(source: SourceConfig) -> tuple[int, tuple[float, ...]]:
     return retries, backoff
 
 
-def _get_with_retries(source: SourceConfig) -> requests.Response:
-    """GET the feed, retrying transient failures (see _RETRY_STATUS). Raises the last error,
-    its message suffixed with the number of attempts when there was more than one."""
+def _get_with_retries(
+    source: SourceConfig, timeout: float = 30, retry_status: frozenset[int] = _RETRY_STATUS
+) -> requests.Response:
+    """GET ``source.url``, retrying transient failures (``retry_status``, 5xx, connection errors,
+    timeouts). Raises the last error, its message suffixed with the number of attempts when there
+    was more than one. Shared with the sitemap fetcher."""
     retries, backoff = _retry_settings(source)
     attempts = retries + 1
     for attempt in range(1, attempts + 1):
         try:
-            resp = requests.get(source.url, timeout=30, headers={"User-Agent": USER_AGENT})
+            resp = requests.get(source.url, timeout=timeout, headers={"User-Agent": USER_AGENT})
             resp.raise_for_status()
         except requests.RequestException as e:
-            if attempt >= attempts or not _is_transient(e):
+            if attempt >= attempts or not _is_transient(e, retry_status):
                 if attempt == 1:
                     raise
                 try:

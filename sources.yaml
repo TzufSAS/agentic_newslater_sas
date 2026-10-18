@@ -6,9 +6,23 @@ defaults: {lookback_days: 1, silent_after_days: 14}
 sources:
   # SAS Blogs: all topics, via the legacy scraper
   - {id: sas-blogs, name: SAS Blogs, type: scraper, scraper: sas_blogs, url: "https://blogs.sas.com/content/"}
-  # SAS Communities library (legacy scraper, headless Chromium via Playwright: the workflow
-  # installs the `browser` extra and Chromium). The library publishes most days.
-  - {id: sas-communities, name: SAS Communities Library, type: scraper, scraper: sas_communities, url: "https://communities.sas.com/t5/SAS-Communities-Library/tkb-p/library", silent_after_days: 7}
+  # SAS Communities library, via the sitemap that robots.txt advertises (its RSS feeds are disallowed there).
+  # The listing page is behind a Cloudflare Turnstile challenge ("Just a moment...", HTTP 403) for datacenter
+  # IPs such as GitHub Actions runners, and we do not try to get around bot protection. The sitemap is
+  # served plain (despite the .gz name), ~1 MB, newest first, with a lastmod per article. The sitemap
+  # fetcher windows on lastmod and takes the title from the URL slug (no author or snippet: the article
+  # pages are behind the same challenge). Caveat: lastmod also changes when an old article is edited, so
+  # such an article can show up once as new (dedupe by URL prevents repeats). `fallback` is the headless-
+  # Chromium listing scraper (legacy scraper, Playwright: the workflow installs the `browser` extra and
+  # Chromium); it works from residential IPs and is expected to fail on GitHub, which is fine for a fallback.
+  # The library publishes most days.
+  - id: sas-communities
+    name: SAS Communities Library
+    type: sitemap
+    url: "https://communities.sas.com/sitemap_library.xml.gz"
+    url_pattern: "^https://communities\\.sas\\.com/t5/SAS-Communities-Library/.+/ta-p/\\d+$"
+    silent_after_days: 7
+    fallback: {type: scraper, scraper: sas_communities, url: "https://communities.sas.com/t5/SAS-Communities-Library/tkb-p/library"}
 
   # YouTube channels, via their Atom feeds. Since 2026-10-15 those feeds often return 404 in the early
   # UTC morning (and 200 later the same day). The rss fetcher retries 404/429/5xx/timeouts (`retries`,
