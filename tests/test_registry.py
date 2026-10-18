@@ -164,12 +164,19 @@ def test_bad_fallback_rejected(tmp_path):
         load_registry(_write(tmp_path, "sources:\n  - {id: a, name: A, type: rss, fallback: {url: x}}"))
 
 
-def test_repo_sources_youtube_have_page_fallback():
+def test_repo_sources_youtube_are_page_first_with_feed_fallback():
     from pathlib import Path
 
     by_id = {s.id: s for s in load_registry(Path(__file__).parent.parent / "sources.yaml")}
-    for sid, handle in [("yt-sassoftware", "SASSoftware"), ("yt-sasusers", "SASUsers"), ("yt-davidweik", "DavidWeik")]:
-        assert by_id[sid].type == "rss"
-        assert by_id[sid].fallback == {
-            "type": "scraper", "scraper": "youtube_page", "url": f"https://www.youtube.com/@{handle}/videos",
+    for sid, handle, channel_id in [
+        ("yt-sassoftware", "SASSoftware", "UCtOiaxdcY_6RsRUpBg_2LoQ"),
+        ("yt-sasusers", "SASUsers", "UCWOfmTlbeesYiDJNflqsWQA"),
+        ("yt-davidweik", "DavidWeik", "UCnWSs3FDzdvJF8G4HuiteAw"),
+    ]:
+        src = by_id[sid]
+        assert (src.type, src.scraper, src.url) == (
+            "scraper", "youtube_page", f"https://www.youtube.com/@{handle}/videos",
+        )
+        assert src.fallback == {
+            "type": "rss", "url": f"https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}",
         }

@@ -27,18 +27,18 @@ sources:
     silent_after_days: 7
     fallback: {type: scraper, scraper: sas_communities, url: "https://communities.sas.com/t5/SAS-Communities-Library/tkb-p/library"}
 
-  # YouTube channels, via their Atom feeds. Since 2026-10-15 those feeds often return 404 in the early
-  # UTC morning (and 200 later the same day). The rss fetcher retries 404/429/5xx/timeouts (`retries`,
-  # default 2 extra attempts, `retry_backoff_s` default [2, 5]); if the feed still fails, `fallback`
-  # scrapes the channel page (youtube_page). A working fallback raises no alert (it is recorded in the
-  # run stats) until the feed has failed on every run for `fallback_alert_after_days` (default 7) days;
-  # then a "degraded" alert. The feed stays primary, so it takes over again once it works.
+  # YouTube channels. Primary: the channel page (youtube_page scraper), which has worked from GitHub's
+  # runners at the 07:10 run every day. Fallback: the channel's Atom feed. The feed was moved to fallback
+  # because since 2026-10-15 it returned 404 at every 04:10 UTC run (and from a home network at 06:51
+  # UTC on Oct 15) while working later in the day. A working fallback raises no alert until the primary
+  # has failed on every run for `fallback_alert_after_days` (default 7); if both fail, "failed" alert.
+  # Page dates are day-granular (from "2d ago"); the feed's are exact. Same canonical URL either way.
   # Official SAS Software channel
-  - {id: yt-sassoftware, name: SAS Software (YouTube), type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCtOiaxdcY_6RsRUpBg_2LoQ", fallback: {type: scraper, scraper: youtube_page, url: "https://www.youtube.com/@SASSoftware/videos"}}
+  - {id: yt-sassoftware, name: SAS Software (YouTube), type: scraper, scraper: youtube_page, url: "https://www.youtube.com/@SASSoftware/videos", fallback: {type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCtOiaxdcY_6RsRUpBg_2LoQ"}}
   # SAS Users channel (@SASUsers)
-  - {id: yt-sasusers, name: SAS Users (YouTube), type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCWOfmTlbeesYiDJNflqsWQA", fallback: {type: scraper, scraper: youtube_page, url: "https://www.youtube.com/@SASUsers/videos"}}
+  - {id: yt-sasusers, name: SAS Users (YouTube), type: scraper, scraper: youtube_page, url: "https://www.youtube.com/@SASUsers/videos", fallback: {type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCWOfmTlbeesYiDJNflqsWQA"}}
   # David Weik (@DavidWeik); posts rarely (every ~6 weeks), so allow a longer silence
-  - {id: yt-davidweik, name: David Weik (YouTube), type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCnWSs3FDzdvJF8G4HuiteAw", silent_after_days: 60, fallback: {type: scraper, scraper: youtube_page, url: "https://www.youtube.com/@DavidWeik/videos"}}
+  - {id: yt-davidweik, name: David Weik (YouTube), type: scraper, scraper: youtube_page, url: "https://www.youtube.com/@DavidWeik/videos", silent_after_days: 60, fallback: {type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCnWSs3FDzdvJF8G4HuiteAw"}}
 
   # GitHub: every public, non-archived, non-fork repo of the sassoftware org. One item per repo
   # per complete UTC day with commits (commit messages only, never code; bots and non-PR merges dropped).
