@@ -24,6 +24,10 @@ on:
         description: "Allow starting with a NEW empty database when the 'state' branch does not exist (first run only)"
         type: boolean
         default: false
+      debug:
+        description: "Save the rendered SAS Communities pages and YouTube channel pages (plus communities_meta.json) to out/debug, uploaded with the run artifact"
+        type: boolean
+        default: false
 
 # Never run two digests at once (cron + manual, or two crons): a second run waits for the
 # first, including its state push, and then sees the updated state.
@@ -140,6 +144,9 @@ jobs:
           LOG_LEVEL: INFO
           # Higher GitHub API rate limit for the sassoftware org fetcher (public repos only).
           GITHUB_TOKEN: ${{ github.token }}
+          # debug=true: scrapers save the pages they rendered to out/debug (public pages only;
+          # part of the artifact upload below). Empty = off.
+          DIGEST_DEBUG_DIR: ${{ github.event_name == 'workflow_dispatch' && inputs.debug && 'out/debug' || '' }}
         run: |
           set -euo pipefail
           args=(run --db data/digest.db --log logs/runs.jsonl --out out)
@@ -158,9 +165,11 @@ jobs:
 
       # Runs even if the digest step failed (a failed send still fetched and enriched items,
       # and the run history matters), but only when the restore step succeeded, so a broken
-      # or missing restore can never overwrite the saved state.
+      # or missing restore can never overwrite the saved state. Dry runs never save: they must
+      # not change the live state (e.g. a branch's dry run could migrate the DB to a schema the
+      # code on main can't open yet).
       - name: Save state
-        if: always() && steps.restore.outcome == 'success'
+        if: always() && steps.restore.outcome == 'success' && env.MODE != 'dry-run'
         run: |
           set -euo pipefail
           if [ ! -s data/digest.db ]; then

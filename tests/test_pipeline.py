@@ -441,6 +441,117 @@ def test_degraded_source_end_to_end(tmp_path, store, monkeypatch):
     assert "1 source issue" in r.subject
 
 
+# ---------------------------------------------------------------- quiet fallback
+
+FLAKY = {"primary": "fail", "fallback": "ok"}  # per-test behaviour of the two fetchers below
+
+
+class FlakyPrimary:
+    type = "test-pipeline-flaky-primary"
+
+    def fetch(self, source, since):
+        if FLAKY["primary"] == "fail":
+            raise RuntimeError("HTTPError: 404 Client Error: Not Found (after 3 attempts)")
+        return FetchResult(source.id, [RawItem(f"https://example.com/{source.id}/feed", "From feed",
+                                               source.id, T0)], True)
+
+
+class FlakyFallback:
+    type = "test-pipeline-flaky-fallback"
+
+    def fetch(self, source, since):
+        if FLAKY["fallback"] == "fail":
+            raise RuntimeError("channel page request failed")
+        warnings = ["1 of 2 video pages failed"] if FLAKY["fallback"] == "warn" else []
+        return FetchResult(source.id, [RawItem(f"https://example.com/{source.id}/page", "From page",
+                                               source.id, T0)], True, warnings=warnings)
+
+
+@pytest.fixture
+def flaky():
+    FETCHERS[FlakyPrimary.type] = FlakyPrimary()
+    FETCHERS[FlakyFallback.type] = FlakyFallback()
+    FLAKY.update(primary="fail", fallback="ok")
+    yield FLAKY
+    FETCHERS.pop(FlakyPrimary.type, None)
+    FETCHERS.pop(FlakyFallback.type, None)
+
+
+def yt_src(**kw):
+    return SourceConfig(id="yt", name="YT channel", type=FlakyPrimary.type,
+                        fallback={"type": FlakyFallback.type}, **kw)
+
+
+def run_day(tmp_path, store, day, source=None):
+    # 04:10 UTC every day, like production
+    return go(tmp_path, [source or yt_src()], datetime(2026, 10, 15, 4, 10, tzinfo=UTC) + timedelta(days=day - 1), store)
+
+
+def test_working_fallback_is_quiet_until_the_threshold(tmp_path, store, flaky):
+    for day in range(1, 7):
+        r = run_day(tmp_path, store, day)
+        assert r.status == "ok" and r.alerts == [], day
+        st = r.stats["sources"]["yt"]
+        assert st["ok"] is True and st["fallback_used"] is True and st["warnings"] == []
+        assert st["primary_failing_days"] == day
+        assert "404" in st["primary_error"]
+        assert "source issue" not in r.subject and "partly failed" not in r.html_path.read_text()
+    assert store.source_health("yt").consecutive_failures == 0  # the source itself is healthy
+
+    r = run_day(tmp_path, store, 7)
+    assert r.status == "ok"
+    assert [(a.source_id, a.kind) for a in r.alerts] == [("yt", "degraded")]
+    assert r.alerts[0].detail.startswith("Test-pipeline-flaky-primary unavailable for 7 days; using the "
+                                         "test-pipeline-flaky-fallback fallback (last error: ")
+    assert "404" in r.alerts[0].detail
+    assert r.stats["sources"]["yt"]["primary_failing_days"] == 7
+    assert "1 source issue" in r.subject
+    # the line in the run log carries the same stats
+    last = json.loads((tmp_path / "logs" / "runs.jsonl").read_text().splitlines()[-1])
+    assert last["stats"]["sources"]["yt"]["fallback_used"] is True
+
+
+def test_primary_recovery_resets_the_counter(tmp_path, store, flaky):
+    for day in range(1, 7):
+        assert run_day(tmp_path, store, day).alerts == []
+    flaky["primary"] = "ok"
+    r = run_day(tmp_path, store, 7)
+    assert r.alerts == [] and "fallback_used" not in r.stats["sources"]["yt"]
+    flaky["primary"] = "fail"
+    for day in range(8, 14):  # counts from day 8 again: 1..6
+        r = run_day(tmp_path, store, day)
+        assert r.alerts == [] and r.stats["sources"]["yt"]["primary_failing_days"] == day - 7
+    assert [a.kind for a in run_day(tmp_path, store, 14).alerts] == ["degraded"]
+
+
+def test_fallback_alert_after_days_is_per_source(tmp_path, store, flaky):
+    s = yt_src(fallback_alert_after_days=2)
+    assert run_day(tmp_path, store, 1, s).alerts == []
+    (a,) = run_day(tmp_path, store, 2, s).alerts
+    assert a.kind == "degraded" and "unavailable for 2 days" in a.detail
+
+
+def test_fallback_own_warnings_still_degrade(tmp_path, store, flaky):
+    flaky["fallback"] = "warn"
+    r = run_day(tmp_path, store, 1)
+    assert [(a.source_id, a.kind, a.detail) for a in r.alerts] == [("yt", "degraded", "1 of 2 video pages failed")]
+    assert r.stats["sources"]["yt"]["fallback_used"] is True
+
+
+def test_fallback_failure_is_failed(tmp_path, store, flaky):
+    flaky["fallback"] = "fail"
+    r = run_day(tmp_path, store, 1)
+    assert r.status == "failed"
+    assert [(a.source_id, a.kind) for a in r.alerts] == [("yt", "failed")]
+    assert "primary (test-pipeline-flaky-primary) failed" in r.alerts[0].detail
+    assert "channel page request failed" in r.stats["sources"]["yt"]["error"]
+    # a day where both failed still counts as a primary failure
+    flaky["fallback"] = "ok"
+    for day in range(2, 7):
+        assert run_day(tmp_path, store, day).alerts == []
+    assert [a.kind for a in run_day(tmp_path, store, 7).alerts] == ["degraded"]
+
+
 # ---------------------------------------------------------------- Claude enrichment
 
 from fake_claude import FakeClient, request_items, scored  # noqa: E402

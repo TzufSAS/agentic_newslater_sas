@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -23,7 +24,7 @@ from digest.urls import CANON_VERSION
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 RUN_STATUSES = frozenset({"ok", "partial", "failed"})
 RUN_MODES = frozenset({"dry-run", "preview", "send"})
@@ -134,6 +135,18 @@ CREATE TABLE IF NOT EXISTS sends (
 
 CREATE INDEX IF NOT EXISTS idx_sends_profile_kind_sent ON sends(profile_id, kind, sent_at);
 """
+
+
+# Added in schema v5: did the source's *primary* fetcher succeed (see FetchResult.primary_ok)?
+# Differs from ``ok`` only when a fallback succeeded. Same one-transaction rule as v3/v4; rows
+# from before v5 are backfilled in Store._migrate_v5.
+_V5 = """
+ALTER TABLE source_runs ADD COLUMN primary_ok INTEGER
+    CHECK (primary_ok IS NULL OR primary_ok IN (0, 1));
+UPDATE source_runs SET primary_ok = ok;
+"""
+# How run_fetcher worded a successful fallback before v5 (a warning in runs.stats_json).
+_LEGACY_FALLBACK_WARNING = re.compile(r"^primary \(.+?\) failed: .*; used fallback \(.+\)$", re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -254,8 +267,42 @@ class Store:
             )
             if row is not None:
                 logger.info("migrated database schema from v%d to v4", version)
+        if version < 5:
+            # v4 -> v5: source_runs.primary_ok.
+            n = self._migrate_v5()
+            if row is not None:
+                logger.info(
+                    "migrated database schema from v%d to v5 (%d earlier fallback run(s) marked primary_ok = 0)",
+                    version, n,
+                )
         self._record_canon_version()
         return row is None
+
+    def _migrate_v5(self) -> int:
+        """Add source_runs.primary_ok in one transaction (a crash leaves the DB at v4).
+
+        Existing rows get ``primary_ok = ok``, except ok rows whose run stats show that the
+        fallback was used (the pre-v5 "primary (...) failed: ...; used fallback (...)" warning):
+        those get 0. Returns how many rows were marked that way.
+        """
+        with self._tx() as conn:
+            for stmt in filter(str.strip, _V5.split(";")):
+                conn.execute(stmt)
+            fallback_rows = []
+            for r in conn.execute(
+                "SELECT sr.id, sr.source_id, r.stats_json FROM source_runs sr JOIN runs r ON r.id = sr.run_id "
+                "WHERE sr.ok = 1 AND r.stats_json IS NOT NULL"
+            ).fetchall():
+                try:
+                    stats = json.loads(r["stats_json"])
+                    warnings = stats["sources"][r["source_id"]].get("warnings") or []
+                except (ValueError, TypeError, KeyError, AttributeError):
+                    continue
+                if any(isinstance(w, str) and _LEGACY_FALLBACK_WARNING.match(w) for w in warnings):
+                    fallback_rows.append((r["id"],))
+            conn.executemany("UPDATE source_runs SET primary_ok = 0 WHERE id = ?", fallback_rows)
+            conn.execute("UPDATE meta SET value = '5' WHERE key = 'schema_version'")
+        return len(fallback_rows)
 
     def _init_db_kind(self, kind_for_new_db: str | None) -> str:
         row = self._conn.execute("SELECT value FROM meta WHERE key = 'db_kind'").fetchone()
@@ -574,9 +621,10 @@ class Store:
     def _insert_source_run(
         conn: sqlite3.Connection, run_id: int, result: FetchResult, new_count: int, fetched: str
     ) -> None:
+        primary_ok = result.ok if result.primary_ok is None else result.primary_ok
         conn.execute(
             "INSERT INTO source_runs(run_id, source_id, fetched_at, ok, error, item_count, "
-            "new_count, duration_s) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "new_count, duration_s, primary_ok) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 run_id,
                 result.source_id,
@@ -586,6 +634,7 @@ class Store:
                 len(result.items),
                 new_count,
                 float(result.duration_s),
+                int(bool(primary_ok)),
             ),
         )
 
@@ -659,3 +708,35 @@ class Store:
         if ref is None:
             return None
         return max(0, (now_utc - ref).days)
+
+    def days_primary_failing(self, source_id: str, now: datetime, include_dry_runs: bool = True) -> int:
+        """For how many calendar days (UTC, counting both ends) the source's primary fetcher has
+        failed on every run, up to ``now``; 0 if its most recent run's primary succeeded or it
+        has no runs. A failure that started yesterday and continues today gives 2.
+
+        Only rows with a known ``primary_ok`` count. With ``include_dry_runs=False`` only
+        non-dry runs count (like source_health).
+        """
+        now_utc = _from_db(_to_db(now, "now"))
+        sr = "" if include_dry_runs else " AND run_id IN (SELECT id FROM runs WHERE dry_run = 0)"
+        q = self._conn.execute
+        last_ok = q(
+            "SELECT id, fetched_at FROM source_runs WHERE source_id = ? AND primary_ok = 1" + sr
+            + " ORDER BY fetched_at DESC, id DESC LIMIT 1",
+            (source_id,),
+        ).fetchone()
+        if last_ok is None:
+            row = q(
+                "SELECT MIN(fetched_at) AS t FROM source_runs WHERE source_id = ? AND primary_ok = 0" + sr,
+                (source_id,),
+            ).fetchone()
+        else:
+            row = q(
+                "SELECT MIN(fetched_at) AS t FROM source_runs WHERE source_id = ? AND primary_ok = 0 "
+                "AND (fetched_at, id) > (?, ?)" + sr,
+                (source_id, last_ok["fetched_at"], last_ok["id"]),
+            ).fetchone()
+        first_fail = _from_db(row["t"])
+        if first_fail is None:
+            return 0
+        return max(1, (now_utc.date() - first_fail.date()).days + 1)

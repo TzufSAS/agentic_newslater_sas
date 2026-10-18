@@ -198,3 +198,106 @@ def test_not_a_feed_garbage_with_xml_content_type(fake_get):
 def test_missing_url_fails_cleanly():
     res = run_fetcher(SourceConfig(id="t", name="T", type="rss"), SINCE)
     assert not res.ok
+
+
+# ---------- retries ----------
+
+@pytest.fixture
+def seq_get(monkeypatch):
+    """requests.get returns / raises the queued items in order; sleeps are recorded, not slept."""
+    from digest.sources import rss
+
+    calls: list[str] = []
+    sleeps: list[float] = []
+    queue: list = []
+
+    def _get(url, **kw):
+        calls.append(url)
+        r = queue.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    monkeypatch.setattr(requests, "get", _get)
+    monkeypatch.setattr(rss, "_sleep", sleeps.append)
+
+    def install(*responses):
+        queue[:] = list(responses)
+        calls.clear()
+        sleeps.clear()
+        return calls, sleeps
+
+    return install
+
+
+def ok_feed():
+    return FakeResp(load("handmade_rss.xml"))
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        FakeResp(b"nope", status=404),
+        FakeResp(b"slow down", status=429),
+        FakeResp(b"boom", status=503),
+        requests.ConnectionError("reset by peer"),
+        requests.Timeout("read timed out"),
+    ],
+    ids=["404", "429", "503", "connection", "timeout"],
+)
+def test_retry_succeeds_on_second_attempt(seq_get, first):
+    calls, sleeps = seq_get(first, ok_feed())
+    res = run_fetcher(src(), SINCE)
+    assert res.ok and len(res.items) == 4
+    assert len(calls) == 2
+    assert sleeps == [2.0]  # default backoff, first step
+
+
+def test_retry_gives_up_after_default_attempts(seq_get):
+    calls, sleeps = seq_get(*(FakeResp(b"nope", status=404) for _ in range(3)))
+    res = run_fetcher(src(), SINCE)
+    assert not res.ok
+    assert len(calls) == 3  # 1 + 2 retries
+    assert sleeps == [2.0, 5.0]
+    assert "HTTPError" in res.error and "404" in res.error and "after 3 attempts" in res.error
+
+
+def test_retry_count_and_backoff_configurable(seq_get):
+    calls, sleeps = seq_get(*(requests.ConnectionError("down") for _ in range(5)))
+    res = run_fetcher(src(retries=4, retry_backoff_s=[1, 3]), SINCE)
+    assert not res.ok and "ConnectionError" in res.error and "after 5 attempts" in res.error
+    assert len(calls) == 5 and sleeps == [1.0, 3.0, 3.0, 3.0]  # last step repeats
+
+    calls, sleeps = seq_get(FakeResp(b"nope", status=404))
+    res = run_fetcher(src(retries=0), SINCE)
+    assert not res.ok and len(calls) == 1 and sleeps == []
+    assert "attempts" not in res.error  # a single attempt is reported as before
+
+
+@pytest.mark.parametrize("status", [403, 410, 400])
+def test_no_retry_on_other_4xx(seq_get, status):
+    calls, sleeps = seq_get(FakeResp(b"forbidden", status=status), ok_feed())
+    res = run_fetcher(src(), SINCE)
+    assert not res.ok and str(status) in res.error
+    assert len(calls) == 1 and sleeps == []
+
+
+def test_not_a_feed_is_not_retried(seq_get):
+    calls, _ = seq_get(FakeResp(load("not_a_feed.html"), content_type="text/html"), ok_feed())
+    res = run_fetcher(src(), SINCE)
+    assert not res.ok and "not a feed" in res.error and len(calls) == 1
+
+
+def test_retry_stops_at_non_transient_error(seq_get):
+    calls, sleeps = seq_get(FakeResp(b"x", status=500), FakeResp(b"x", status=403), ok_feed())
+    res = run_fetcher(src(), SINCE)
+    assert not res.ok and "403" in res.error and "after 2 attempts" in res.error
+    assert len(calls) == 2 and sleeps == [2.0]
+
+
+@pytest.mark.parametrize("bad", [{"retries": -1}, {"retries": 99}, {"retries": "2"}, {"retry_backoff_s": [-1]},
+                                 {"retry_backoff_s": []}, {"retry_backoff_s": "soon"}])
+def test_invalid_retry_config_fails_cleanly(seq_get, bad):
+    calls, _ = seq_get(ok_feed())
+    res = run_fetcher(src(**bad), SINCE)
+    assert not res.ok and "ValueError" in res.error and calls == []

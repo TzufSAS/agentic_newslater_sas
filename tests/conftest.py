@@ -38,3 +38,16 @@ def _no_real_smtp(monkeypatch):
         raise AssertionError("tests must not create the real sender; patch digest.cli.make_sender")
 
     monkeypatch.setattr(cli, "make_sender", no_sender)
+
+
+@pytest.fixture(autouse=True)
+def _instant_retries(monkeypatch):
+    """The rss fetcher's retry backoff never really sleeps in tests."""
+    from digest.sources import rss
+
+    monkeypatch.setattr(rss, "_sleep", lambda s: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_debug_capture(monkeypatch):
+    monkeypatch.delenv("DIGEST_DEBUG_DIR", raising=False)

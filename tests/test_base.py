@@ -136,6 +136,7 @@ def test_fallback_not_used_when_primary_ok(fb_fetchers):
     log, _ = fb_fetchers
     res = run_fetcher(_fb_src(), NOW)
     assert res.ok and res.warnings == [] and len(log["fbk"]) == 0
+    assert res.primary_ok is True and res.fallback_used is False and res.primary_error is None
     assert [i.url for i in res.items] == ["https://example.com/prim"]
 
 
@@ -147,10 +148,10 @@ def test_fallback_used_when_primary_fails(fb_fetchers, mode, expected_err):
 
     assert res.ok and res.error is None and res.source_id == "s1"
     assert [i.url for i in res.items] == ["https://example.com/fbk"]
-    assert res.warnings == [
-        f"primary (prim) failed: {expected_err}; used fallback (fbk/page)",
-        "fbk minor",
-    ]
+    # Quiet: only the fallback's own warnings; the primary failure is carried separately.
+    assert res.warnings == ["fbk minor"]
+    assert res.fallback_used is True and res.primary_ok is False
+    assert res.primary_error == expected_err
     assert res.calls == [PRIMARY_CALL, FALLBACK_CALL]
     assert res.duration_s >= 0
     # The fallback runs as its own SourceConfig: same id/name/windows, its own type + keys, not the primary's url.
@@ -185,6 +186,7 @@ def test_both_fail_reports_both_errors(fb_fetchers):
     res = run_fetcher(_fb_src(), NOW)
     assert not res.ok and res.items == [] and res.source_id == "s1"
     assert res.error == "primary (prim) failed: RuntimeError: prim exploded; fallback (fbk/page) failed: fbk said no"
+    assert res.primary_ok is False and res.fallback_used is False
     assert res.calls == [PRIMARY_CALL, FALLBACK_CALL]
 
 
@@ -218,3 +220,20 @@ def test_fallback_has_no_chained_fallback():
         SourceConfig(id="s1", name="S", type="rss", fallback={"type": "scraper", "fallback": {"type": "rss"}})
     with pytest.raises(ValueError, match="type"):
         SourceConfig(id="s1", name="S", type="rss", fallback={"url": "x"})
+
+
+def test_fallback_unavailable_message():
+    from digest.sources.base import fallback_unavailable_message
+
+    yt = SourceConfig(id="yt", name="YT", type="rss",
+                      fallback={"type": "scraper", "scraper": "youtube_page", "url": "https://x"})
+    assert fallback_unavailable_message(yt, 7) == "Feed unavailable for 7 days; using the channel-page fallback"
+    other = SourceConfig(id="o", name="O", type="prim", fallback={"type": "fbk", "scraper": "page"})
+    assert fallback_unavailable_message(other, 1) == "Prim unavailable for 1 day; using the fbk/page fallback"
+
+
+def test_fallback_alert_after_days_config():
+    assert SourceConfig(id="s1", name="S", type="rss").fallback_alert_after_days == 7
+    assert SourceConfig(id="s1", name="S", type="rss", fallback_alert_after_days=3).fallback_alert_after_days == 3
+    with pytest.raises(ValueError):
+        SourceConfig(id="s1", name="S", type="rss", fallback_alert_after_days=0)

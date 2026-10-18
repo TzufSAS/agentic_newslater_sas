@@ -11,19 +11,23 @@ Defined in `sources.yaml` (`enabled: false` or a commented entry = off):
 | id | What | How |
 |---|---|---|
 | `sas-blogs` | SAS Blogs, all topics | legacy HTML scraper |
-| `sas-communities` | SAS Communities Library (alert after 7 quiet days) | legacy scraper with headless Chromium (Playwright) |
+| `sas-communities` | SAS Communities Library (alert after 7 quiet days); title from the URL slug, no author/snippet | `sitemap` fetcher on the `sitemap_library.xml.gz` that robots.txt advertises (the listing page is behind a Cloudflare challenge for datacenter IPs); fallback: legacy scraper with headless Chromium (Playwright), which works from residential IPs only |
 | `yt-sassoftware` | YouTube @SASSoftware | channel Atom feed, fallback: channel-page scraper |
 | `yt-sasusers` | YouTube @SASUsers | channel Atom feed, fallback: channel-page scraper |
 | `yt-davidweik` | YouTube @DavidWeik (alert after 60 quiet days) | channel Atom feed, fallback: channel-page scraper |
 | `gh-sassoftware` | GitHub `sassoftware`: all public, non-archived, non-fork repos; one item per repo per complete UTC day; commit messages only (PR merge commits show as `PR #N: title`; bots and other merges dropped) | GitHub REST API (`GITHUB_TOKEN` optional) |
 
-A source may set `fallback: {type: ..., <keys>}` (one level), tried when its primary fetch fails; the digest then shows a "degraded" alert instead of "failed". The YouTube sources use it: Atom feed first, channel-page scraper (`youtube_page`) as fallback.
+A source may set `fallback: {type: ..., <keys>}` (one level), tried when its primary fetch fails. A fallback that works raises no alert: the run stats record it (`stats.sources.<id>.fallback_used`, `primary_error`, `primary_failing_days`), and the digest shows a "degraded" alert only once the primary has failed on every run for `fallback_alert_after_days` calendar days (default 7), e.g. "Feed unavailable for 7 days; using the channel-page fallback". If the fallback fails too, the alert is "failed". The YouTube sources use it: Atom feed first (retried on 404/429/5xx/timeouts, `retries` default 2), channel-page scraper (`youtube_page`) as fallback.
+
+Debugging a scraper: with `DIGEST_DEBUG_DIR=<dir>` (workflow: run it manually with `debug: true`, which saves to `out/debug` inside the run artifact) the Communities fallback scraper saves each rendered page (`communities_p<n>.html`) and `communities_meta.json`, and the YouTube page scraper saves each channel page (`youtube_<handle>.html`).
 
 "What's New in SAS Viya" was evaluated and is not used: documentation.sas.com serves a bot
 challenge and its robots.txt disallows unnamed crawlers. The `claude_extract` fetcher type
 (one Claude call reads a page) is available for future pages that have no feed.
 
-Running the Communities scraper locally needs the browser extra and Chromium (~100 MB):
+The generic `sitemap` fetcher (`digest/sources/sitemap.py`) reads a `sitemap.xml` (plain or gzip, whatever the `.gz` name says) or one level of a sitemap index (`include_sitemaps: [regex]`), keeps entries whose `<loc>` matches `url_pattern` and whose `<lastmod>` is inside the window (newest first, `max_items` default 50), and titles them from the URL slug. It raises on an HTML/bot-challenge response, on DOCTYPE/ENTITY declarations, and when `url_pattern` matches nothing at all; a valid sitemap with nothing new is a quiet day. `lastmod` also changes when an old page is edited, so such a page can appear once (URL dedupe prevents repeats).
+
+Running the Communities fallback scraper locally needs the browser extra and Chromium (~100 MB):
 `uv sync --extra browser && uv run playwright install chromium`. Without them that one
 source fails (shown as an alert in the digest) and the others still run.
 
@@ -131,8 +135,8 @@ Asia/Jerusalem**. Manually started runs (`workflow_dispatch`) begin within secon
 - Each run restores `data/digest.db` and `logs/runs.jsonl` from the `state` branch, runs,
   then commits both back to `state` (even when the run failed). A missing `state` branch
   fails the run loudly instead of starting fresh.
-- One run at a time (`concurrency: digest`), 15 min timeout. SAS Blogs takes ~60 s and SAS
-  Communities ~15-25 s.
+- One run at a time (`concurrency: digest`), 15 min timeout. SAS Blogs takes ~60 s; SAS
+  Communities ~1 s via the sitemap (~15-25 s if its Chromium fallback runs).
 - Setup steps: `uv sync --frozen --extra browser`, then `playwright install --with-deps
   chromium` (apt libraries every run, ~1 min; the Chromium download is cached with
   `actions/cache` under `~/.cache/ms-playwright`, keyed on the Playwright version in `uv.lock`,

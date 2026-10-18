@@ -13,9 +13,23 @@ from typing import List, Optional
 from bs4 import BeautifulSoup
 
 from digest.dates import parse_legacy_date
-from scrapers import Article
+from scrapers import Article, debug_dir, save_debug
 
 logger = logging.getLogger(__name__)
+
+# Fixed browser time zone and locale, so the rendered page is the same on a laptop in Israel and
+# on a UTC GitHub runner. (Checked Oct 2026: the span.local-friendly-date title is rendered by the
+# server as "MM-DD-YYYY hh:mm AM/PM" regardless of either; this only makes it deterministic.)
+BROWSER_TIMEZONE = "UTC"
+BROWSER_LOCALE = "en-US"
+
+
+def _safe(fn, default=None):
+    """Call ``fn()``; return ``default`` if it raises (for page metadata that is nice to have)."""
+    try:
+        return fn()
+    except Exception:  # noqa: BLE001
+        return default
 
 
 def _parse_date(date_text: str) -> Optional[datetime]:
@@ -100,7 +114,14 @@ def scrape_communities(
     (or published at/after ``since``, a tz-aware datetime, when given).
     Uses Playwright headless browser because the site requires JS rendering.
     With ``strict=True``, raises if Playwright is missing, the browser fails,
-    or every page load failed.
+    or every page load failed, and also when page 1 loads but has no article links (layout
+    change, bot challenge or consent page) or has article links none of which carries a
+    parseable date: such a page must not pass for "nothing new". Zero articles inside the
+    window while dated articles exist is fine (a quiet day).
+
+    With $DIGEST_DEBUG_DIR set, each rendered page is saved there as communities_p{n}.html,
+    plus communities_meta.json (URL, title, HTTP status, link count, first dates, browser
+    time zone and locale).
     """
     logger.info("Starting SAS Communities scraping with Playwright...")
 
@@ -130,8 +151,12 @@ def scrape_communities(
                     "Chrome/120.0.0.0 Safari/537.36"
                 ),
                 viewport={"width": 1280, "height": 720},
+                timezone_id=BROWSER_TIMEZONE,
+                locale=BROWSER_LOCALE,
             )
             page = context.new_page()
+            debug = debug_dir() is not None
+            debug_meta: dict = {"pages": []}
 
             base_url = "https://communities.sas.com/t5/SAS-Communities-Library/tkb-p/library"
 
@@ -140,8 +165,10 @@ def scrape_communities(
                 logger.info(f"  Loading page {page_num}: {url}")
 
                 pages_attempted += 1
+                http_status = None
                 try:
-                    page.goto(url, wait_until="load", timeout=45000)
+                    response = page.goto(url, wait_until="load", timeout=45000)
+                    http_status = _safe(lambda: response.status) if response is not None else None
                     # Wait for JS to render the article list
                     page.wait_for_timeout(8000)
                 except Exception as e:
@@ -173,6 +200,8 @@ def scrape_communities(
 
                 found_old = False
                 page_article_count = 0
+                dated_links = 0  # article links whose date string parses
+                matched_dates: List[str] = []
 
                 for link in article_links:
                     try:
@@ -216,6 +245,12 @@ def scrape_communities(
                                 if date_match:
                                     date_text = date_match.group(1).strip("‎ ")
                                     break
+
+                        if date_text:
+                            if len(matched_dates) < 5:
+                                matched_dates.append(date_text)
+                            if _parse_date(date_text) is not None:
+                                dated_links += 1
 
                         # Check if article is recent
                         if date_text:
@@ -268,8 +303,48 @@ def scrape_communities(
                         continue
 
                 logger.info(
-                    f"  Page {page_num}: {page_article_count} recent articles found"
+                    f"  Page {page_num}: {page_article_count} recent articles found "
+                    f"({len(article_links)} article links, {dated_links} dated)"
                 )
+
+                page_title = _safe(lambda: page.title(), "") or ""
+                if debug:
+                    save_debug(f"communities_p{page_num}.html", content)
+                    if "browser" not in debug_meta:
+                        debug_meta["browser"] = _safe(lambda: page.evaluate(
+                            "() => ({timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,"
+                            " locale: navigator.language, languages: navigator.languages,"
+                            " userAgent: navigator.userAgent})"
+                        ))
+                        debug_meta["context"] = {"timezone_id": BROWSER_TIMEZONE, "locale": BROWSER_LOCALE}
+                    debug_meta["pages"].append({
+                        "page": page_num,
+                        "requested_url": url,
+                        "final_url": _safe(lambda: page.url),
+                        "title": page_title,
+                        "http_status": http_status,
+                        "ta_p_links": len(article_links),
+                        "dated_links": dated_links,
+                        "recent_articles": page_article_count,
+                        "date_spans": [
+                            {"title": el.get("title"), "text": el.get_text(" ", strip=True)}
+                            for el in soup.find_all("span", class_="local-friendly-date")[:5]
+                        ],
+                        "matched_dates": matched_dates,
+                    })
+                    save_debug("communities_meta.json", debug_meta)
+
+                if strict and page_num == 1:
+                    if not article_links:
+                        raise RuntimeError(
+                            "Communities: page loaded but no articles found "
+                            f"(layout change or bot/consent page?) title={page_title!r}"
+                        )
+                    if dated_links == 0:
+                        raise RuntimeError(
+                            f"Communities: page loaded with {len(article_links)} article links but no dated "
+                            f"articles (date format or layout change?) title={page_title!r}"
+                        )
 
                 # Stop if we've hit old articles or found nothing
                 if found_old or page_article_count == 0:
