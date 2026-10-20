@@ -450,15 +450,15 @@ def test_extraction_cost_in_stats_and_log(tmp_path, extract_like):
 
 
 def test_extraction_and_enrichment_costs_add_up(tmp_path, extract_like):
-    from fake_claude import scored
+    from fake_claude import topic_scored
 
     from digest.pipeline import EnrichOptions
-    from digest.registry import Profile
+    from digest.topics import load_taxonomy
 
-    profile = Profile(id="me", interests="AI agents", topics=["AI agents", "Other"])
-    enrich_client = FakeClient(scored(lambda it: 2))
+    taxonomy = load_taxonomy(Path(__file__).resolve().parent.parent / "topics.yaml")
+    enrich_client = FakeClient(topic_scored(lambda it: {"sas-ram": 2}))
     r = _run(tmp_path, [SourceConfig(id="one", name="one", type=_ExtractLike.type)],
-             enrichment=EnrichOptions(profile, enrich_client, "claude-haiku-5-5", "claude-sonnet-5-5"))
+             enrichment=EnrichOptions(taxonomy, enrich_client, "claude-haiku-5-5", "claude-sonnet-5-5"))
     ex_cost = cost_usd("claude-haiku-5-5", 20_000, 1_000)
     en_cost = r.stats["enrichment"]["cost_usd"]
     total = r.stats["claude_total"]
@@ -494,7 +494,8 @@ def test_cli_prints_extraction_cost(tmp_path, extract_like, capsys):
     reg.write_text(f"sources:\n  - {{id: one, name: One, type: {_ExtractLike.type}}}\n")
     repo = Path(__file__).resolve().parent.parent
     code = cli.main(["run", "--dry-run", "--no-enrich", "--sources", str(reg),
-                     "--profile", str(repo / "profile.yaml"), "--db", str(tmp_path / "d.db"),
+                     "--profile", str(repo / "profile.yaml"), "--topics", str(repo / "topics.yaml"),
+                     "--db", str(tmp_path / "d.db"),
                      "--out", str(tmp_path / "out"), "--log", str(tmp_path / "runs.jsonl")])
     out = capsys.readouterr().out
     assert code == 0

@@ -8,7 +8,7 @@ import pytest
 
 from digest.pipeline import PREVIEW_PREFIX, run_pipeline
 from digest.sources.base import FETCHERS, FetchResult, RawItem, SourceConfig
-from digest.store import _V3, SendRecord, Store
+from digest.store import _V3, SCHEMA_VERSION, SendRecord, Store
 
 T0 = datetime(2026, 3, 1, 6, 0, tzinfo=UTC)
 REPO = Path(__file__).parent.parent
@@ -128,22 +128,25 @@ def test_preview_sends_with_prefix_and_marks_nothing(tmp_path, live):
 
 
 def test_dry_run_on_live_db_marks_nothing_but_caches_enrichment(tmp_path, live):
-    from fake_claude import FakeClient, scored
+    from fake_claude import FakeClient, topic_scored
 
     from digest.pipeline import EnrichOptions
-    from digest.registry import Profile
+    from digest.topics import load_taxonomy
 
-    prof = Profile(id="me", interests="x", topics=["A"])
-    client = FakeClient(scored(lambda it: 2))
-    r = go(tmp_path, live, mode="dry-run", enrichment=EnrichOptions(prof, client, "claude-haiku-5-5", None))
+    taxonomy = load_taxonomy(REPO / "topics.yaml")
+    urls = [f"https://example.com/s/{n}" for n in (1, 2)]
+    client = FakeClient(topic_scored(lambda it: {"sas-ram": 2}))
+    r = go(tmp_path, live, mode="dry-run", enrichment=EnrichOptions(taxonomy, client, "claude-haiku-5-5", None))
     assert r.status == "ok" and r.items_new == 2 and r.marked_delivered == 0
     assert delivered(live) == set()
-    assert len(live.get_scores("me", [f"https://example.com/s/{n}" for n in (1, 2)])) == 2
+    cached = live.get_shared(urls, min_taxonomy_version=taxonomy.version)
+    assert set(cached) == set(urls) and all(e.scores == {"sas-ram": 2} for e in cached.values())
     # the real send later reuses the cached enrichment: no second Claude call
-    client2 = FakeClient(scored(lambda it: 3))
+    client2 = FakeClient(topic_scored(lambda it: {"sas-ram": 3}))
     r2 = go(tmp_path, live, T0 + timedelta(hours=1), mode="send", sender=FakeSender(), recipients=RCPT,
-            enrichment=EnrichOptions(prof, client2, "claude-haiku-5-5", None))
+            enrichment=EnrichOptions(taxonomy, client2, "claude-haiku-5-5", None))
     assert client2.calls == [] and r2.items_new == 2 and delivered(live) == {"1", "2"}
+    assert r2.stats["enrichment"]["n_cached"] == 2
 
 
 def test_dry_run_on_dry_run_db_still_marks(tmp_path):
@@ -243,7 +246,7 @@ def test_migrates_v3_db_to_current(tmp_path, caplog, name, kind):
         s = Store(path)
     with s:
         assert "from v3 to v4" in caplog.text
-        assert s._conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0] == "6"
+        assert s._conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0] == str(SCHEMA_VERSION)
         assert s.db_kind == kind
         modes = [r[0] for r in s._conn.execute("SELECT mode FROM runs ORDER BY id")]
         assert modes == ["dry-run", "send"]
@@ -290,12 +293,17 @@ def cli_env(tmp_path, monkeypatch):
     clock = {"now": T0}
     monkeypatch.setattr(cli, "utcnow", lambda: clock["now"])
 
-    def run(*flags, at=None, db="digest.db"):
+    def run(*flags, at=None, db="digest.db", enrich=False, topics=REPO / "topics.yaml"):
+        """``topics=None`` leaves --topics out (the default, topics.yaml in the cwd)."""
         if at is not None:
             clock["now"] = at
         args = ["run", *flags, "--sources", str(sources), "--profile", str(REPO / "profile.yaml"),
                 "--db", str(tmp_path / db), "--out", str(tmp_path / "out"),
-                "--log", str(tmp_path / "logs" / "runs.jsonl"), "--no-enrich"]
+                "--log", str(tmp_path / "logs" / "runs.jsonl")]
+        if topics is not None:
+            args += ["--topics", str(topics)]
+        if not enrich:
+            args.append("--no-enrich")
         return cli.main(args)
 
     run.sender = snd
@@ -438,3 +446,62 @@ def test_cli_missing_smtp_env_names_variable(cli_env, monkeypatch, capsys):
     assert cli_env() == 2
     assert "EMAIL_RECIPIENTS is not set" in capsys.readouterr().err
     assert FETCH_CALLS == []
+
+
+# ---------------------------------------------------------------- CLI: topics.yaml and shared scoring
+
+
+def test_cli_dry_run_scores_with_the_repo_topics_yaml(cli_env, tmp_path, monkeypatch, capsys):
+    """End to end through the CLI: the default --topics (topics.yaml in the cwd, here the repo's)
+    reaches the shared Claude call; no network, the client is a FakeClient."""
+    from fake_claude import FakeClient, request_topics, topic_scored
+
+    import digest.cli as cli
+    from digest.topics import load_taxonomy
+
+    def first(it: dict) -> bool:
+        return it["title"] == "Item 1"
+
+    taxonomy = load_taxonomy(REPO / "topics.yaml")
+    client = FakeClient(topic_scored(lambda it: {"sas-ram": 3} if first(it) else {"cloud": 1},
+                                     group=lambda it: "ai-agents" if first(it) else "viya-integrations"))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-not-real")
+    monkeypatch.setattr(cli, "make_client", lambda: client)
+    monkeypatch.chdir(REPO)
+    assert cli_env("--dry-run", db="dry-run.db", enrich=True, topics=None) == 0
+    out = capsys.readouterr().out
+    assert "Mode:     dry-run" in out and "Status:   ok" in out
+    assert f"Scored:   2 of 2 item(s) needing it (topics v{taxonomy.version})" in out
+    assert "Digest:   0 scored earlier; shown 2, score 0: 0, beyond cap: 0, unenriched: 0" in out
+    (call,) = client.calls
+    sent = request_topics(call)
+    assert [t["id"] for t in sent["sub_topics"]] == list(taxonomy.topic_ids)
+    assert [g["id"] for g in sent["groups"]] == list(taxonomy.group_ids)
+    with Store(tmp_path / "dry-run.db") as s:
+        urls = [f"https://example.com/s/{n}" for n in (1, 2)]
+        shared = s.get_shared(urls, min_taxonomy_version=taxonomy.version)
+        assert {u: (e.group_id, e.group_label, dict(e.scores)) for u, e in shared.items()} == {
+            urls[0]: ("ai-agents", "AI agents", {"sas-ram": 3}),
+            urls[1]: ("viya-integrations", "Viya integrations", {"cloud": 1}),
+        }
+        assert delivered(s, "tzuf") == {"1", "2"}  # a dry-run DB is marked
+        rows = s._conn.execute("SELECT call_type, profile_id FROM claude_calls").fetchall()
+        assert [tuple(r) for r in rows] == [("describe_score", None)]
+    html = next((tmp_path / "out").glob("*.html")).read_text()
+    assert "Top picks" in html and "Viya integrations" in html and "Why Item 2" in html
+
+
+@pytest.mark.parametrize("text, message", [
+    (None, "Cannot read taxonomy"),
+    ("version: 1\nguidance: g\ngroups: []\n", "invalid taxonomy"),
+    ("version: 1\nguidance: g\ngroups:\n  - {id: a, label: A, label_he: A, topics: [{id: b, label: B, "
+     + "label_he: B, description: d}]}\n", "missing the catch-all group 'other'"),
+])
+def test_cli_bad_topics_yaml_is_a_config_error(cli_env, tmp_path, capsys, text, message):
+    path = tmp_path / "topics.yaml"
+    if text is not None:
+        path.write_text(text)
+    assert cli_env(topics=path) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error: ") and str(path) in err and message in err
+    assert FETCH_CALLS == [] and cli_env.sender.sent == [] and not (tmp_path / "digest.db").exists()

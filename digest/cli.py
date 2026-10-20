@@ -7,6 +7,9 @@ Modes (see digest.pipeline):
   * ``--if-due`` (send only, used by the scheduler): exit 0 without fetching unless it is
     at least 06:45 local time and no digest was sent yet today.
 
+Config: ``--sources`` (sources.yaml), ``--profile`` (profile.yaml: reader id and timezone),
+``--topics`` (topics.yaml: the taxonomy Claude scores items against). A bad file exits 2.
+
 Reads ``.env`` at startup (ANTHROPIC_API_KEY, DIGEST_MODEL, DIGEST_FALLBACK_MODEL, LOG_LEVEL,
 SMTP_SERVER, SMTP_PORT, EMAIL_USERNAME, EMAIL_PASSWORD, EMAIL_RECIPIENTS); variables already
 set in the environment win. Secrets are never printed.
@@ -28,6 +31,7 @@ from digest.pipeline import DEFAULT_LOG_PATH, EnrichOptions, run_pipeline
 from digest.registry import load_profile, load_registry
 from digest.send import SendConfigError, SmtpSender, recipients_from_env
 from digest.store import Store
+from digest.topics import DEFAULT_TOPICS_PATH, Taxonomy, load_taxonomy
 
 # --if-due: the scheduler's crons fire at 04:15 and 05:15 UTC; this gate picks the one that
 # lands at/after 06:45 in Asia/Jerusalem (07:15 local in both winter and summer time).
@@ -51,7 +55,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--require-db", action="store_true",
                      help="fail (exit 2) if the database file does not exist instead of creating it")
     run.add_argument("--sources", default="sources.yaml", help="source registry (default: sources.yaml)")
-    run.add_argument("--profile", default="profile.yaml", help="reader profile (default: profile.yaml)")
+    run.add_argument("--profile", default="profile.yaml",
+                     help="reader profile: id and timezone (default: profile.yaml)")
+    run.add_argument("--topics", default=str(DEFAULT_TOPICS_PATH),
+                     help=f"topic taxonomy Claude scores items against (default: {DEFAULT_TOPICS_PATH})")
     run.add_argument("--db", default=None, help="SQLite path (default: data/dry-run.db with --dry-run, else data/digest.db)")
     run.add_argument("--out", default="out", help="output directory for digest-YYYY-MM-DD-r<run id>.html/.txt")
     run.add_argument("--log", default=str(DEFAULT_LOG_PATH), help="JSONL run log path")
@@ -95,7 +102,7 @@ def _not_due_reason(store: Store, profile_id: str, now: datetime, tz: ZoneInfo) 
     return None
 
 
-def _enrich_options(args: argparse.Namespace, profile) -> EnrichOptions | None:
+def _enrich_options(args: argparse.Namespace, taxonomy: Taxonomy) -> EnrichOptions | None:
     if args.no_enrich:
         return None
     model = args.model or os.environ.get("DIGEST_MODEL") or DEFAULT_MODEL
@@ -108,15 +115,15 @@ def _enrich_options(args: argparse.Namespace, profile) -> EnrichOptions | None:
             "without Claude summaries. Items stay undelivered until they are enriched.",
             file=sys.stderr,
         )
-        return EnrichOptions(profile, None, model, fallback, unavailable_reason="ANTHROPIC_API_KEY is not set")
+        return EnrichOptions(taxonomy, None, model, fallback, unavailable_reason="ANTHROPIC_API_KEY is not set")
     try:
         client = make_client()
     except Exception as e:  # noqa: BLE001
         print(f"warning: could not create the Claude client ({type(e).__name__}); continuing without it",
               file=sys.stderr)
-        return EnrichOptions(profile, None, model, fallback,
+        return EnrichOptions(taxonomy, None, model, fallback,
                              unavailable_reason=f"Claude client error: {type(e).__name__}")
-    return EnrichOptions(profile, client, model, fallback)
+    return EnrichOptions(taxonomy, client, model, fallback)
 
 
 def _run(args: argparse.Namespace) -> int:
@@ -133,6 +140,7 @@ def _run(args: argparse.Namespace) -> int:
     try:
         sources = load_registry(args.sources)
         profile = load_profile(args.profile)
+        taxonomy = load_taxonomy(args.topics)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
@@ -178,7 +186,7 @@ def _run(args: argparse.Namespace) -> int:
 
         import digest.sources  # noqa: F401  (registers the rss and scraper fetchers)
 
-        enrich_opts = _enrich_options(args, profile)
+        enrich_opts = _enrich_options(args, taxonomy)
         report = run_pipeline(
             sources, store, now, args.out,
             profile_id=profile.id, tz=profile.timezone, mode=mode, sender=sender, recipients=recipients,
@@ -223,8 +231,10 @@ def _run(args: argparse.Namespace) -> int:
                      f"extraction {_usd(total.get('extraction_cost_usd'))})")
         print(f"Cost:     {_usd(total.get('cost_usd'))}{split}")
     if en is not None:
+        print(f"Scored:   {en['n_enriched']} of {en['n_pending']} item(s) needing it "
+              f"(topics v{en['taxonomy_version']})")
         if "n_shown" in en:
-            print(f"Enriched: {en['n_enriched']} now, {en['n_cached']} earlier; shown {en['n_shown']}, "
+            print(f"Digest:   {en['n_cached']} scored earlier; shown {en['n_shown']}, "
                   f"score 0: {en['n_scored_zero']}, beyond cap: {en['n_beyond_cap']}, "
                   f"unenriched: {en['n_unenriched']}")
     if report.alerts:

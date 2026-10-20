@@ -1,5 +1,9 @@
-"""One digest run: fetch every source, store new items, enrich them with Claude, compose,
-deliver (per mode), log.
+"""One digest run: fetch every source, store new items, score the backlog with Claude (one
+shared call for every reader, see digest.enrich), compose, deliver (per mode), log.
+
+Shared scoring is independent of deliveries: every item first seen within SCORING_HORIZON that
+has no shared enrichment for the current taxonomy version (topics.yaml) is sent, in every mode,
+and the results are cached in the DB (a dry run against a live DB caches them too).
 
 Modes:
   * ``dry-run``: files only. Items are marked delivered only in a ``dry-run`` DB
@@ -23,10 +27,10 @@ from zoneinfo import ZoneInfo
 from digest import enrich as enrich_mod
 from digest.compose import render, subject as make_subject
 from digest.models import Digest, DigestItem, SourceAlert
-from digest.registry import Profile
 from digest.sources.base import RawItem, SourceConfig, fallback_unavailable_message, run_fetcher
 from digest.send import Sender
-from digest.store import RUN_MODES, ClaudeCall, Enrichment, Score, SendRecord, Store
+from digest.store import RUN_MODES, ClaudeCall, SendRecord, SharedEnrichment, Store
+from digest.topics import OTHER_GROUP, Taxonomy
 from digest.usage import allocate, whole_call
 
 logger = logging.getLogger(__name__)
@@ -36,6 +40,9 @@ ERROR_DETAIL_MAX = 200
 # Undelivered items older than this (by first_seen_at) are never shown, so a long outage
 # can't turn the next digest into a flood.
 DELIVERY_MAX_AGE = timedelta(days=7)
+# Shared scoring covers every item first seen this far back, delivered or not: it matches the
+# longest subscriber window (monthly), used from the next milestone (M7.2).
+SCORING_HORIZON = timedelta(days=45)
 # The digest shows at most this many items (score >= 1, best first). Items that don't fit
 # are marked delivered (shown = 0) and never carried over to the next day.
 MAX_SHOWN = 10
@@ -47,10 +54,10 @@ PREVIEW_PREFIX = "[Preview] "
 @dataclass
 class EnrichOptions:
     """How (and whether) to run the Claude step. ``client=None`` means it is unavailable
-    (e.g. no API key): every pending item is treated as unenriched and ``unavailable_reason``
-    goes into the alert."""
+    (e.g. no API key): every item still needing scoring stays unscored and
+    ``unavailable_reason`` goes into the alert."""
 
-    profile: Profile
+    taxonomy: Taxonomy  # topics.yaml: what the shared call scores against
     client: Any | None
     model: str = enrich_mod.DEFAULT_MODEL
     fallback_model: str | None = enrich_mod.DEFAULT_FALLBACK_MODEL
@@ -96,6 +103,16 @@ def _newest_first_key(it: RawItem) -> tuple:
     return (it.published_at is None, -(it.published_at.timestamp() if it.published_at else 0.0))
 
 
+@dataclass(frozen=True)
+class _Scored:
+    """What the digest shows for one scored item (see _profile_view)."""
+
+    score: int  # 0..3; 0 = hidden (but considered, so marked delivered)
+    topic: str  # the section it is grouped under: a group label
+    description: str
+    reason: str
+
+
 @dataclass
 class _Selection:
     items: list[DigestItem]  # what goes into the Digest (shown items + score-0 items, hidden by compose)
@@ -109,8 +126,7 @@ class _Selection:
 
 def _select(
     pending: list[RawItem],
-    enrichment: dict[str, Enrichment],
-    scores: dict[str, Score],
+    scored: dict[str, _Scored],
     names: dict[str, str],
     cap: int = MAX_SHOWN,
 ) -> _Selection:
@@ -119,7 +135,7 @@ def _select(
     along (compose hides them and counts them as skipped)."""
 
     def digest_item(it: RawItem) -> DigestItem:
-        e, sc = enrichment.get(it.url), scores.get(it.url)
+        sc = scored.get(it.url)
         return DigestItem(
             title=it.title,
             url=it.url,
@@ -127,19 +143,19 @@ def _select(
             source_name=names.get(it.source_id, it.source_id),
             published_at=it.published_at,
             author=it.author,
-            topic=e.topic if e else None,
+            topic=sc.topic if sc else None,
             score=sc.score if sc else None,
             reason=sc.reason if sc else None,
-            description=e.description if e else None,
+            description=sc.description if sc else None,
         )
 
-    done = [it for it in pending if it.url in enrichment and it.url in scores]
+    done = [it for it in pending if it.url in scored]
     done_urls = {it.url for it in done}
     todo = sorted((it for it in pending if it.url not in done_urls), key=_newest_first_key)
-    zero = [it for it in done if scores[it.url].score == 0]
+    zero = [it for it in done if scored[it.url].score == 0]
     positive = sorted(
-        (it for it in done if scores[it.url].score > 0),
-        key=lambda it: (-scores[it.url].score, *_newest_first_key(it)),
+        (it for it in done if scored[it.url].score > 0),
+        key=lambda it: (-scored[it.url].score, *_newest_first_key(it)),
     )
     shown_scored = positive[:cap]
     beyond = positive[cap:]
@@ -156,29 +172,66 @@ def _select(
     )
 
 
-def _run_enrichment(
-    opts: EnrichOptions,
-    store: Store,
-    pending: list[RawItem],
-    profile_id: str,
-    names: dict[str, str],
-    now: datetime,
-) -> tuple[dict[str, Enrichment], dict[str, Score], dict, list[enrich_mod.CallRecord]]:
-    """Load stored enrichment/scores, send only the missing items to Claude, save the results.
+def _group_label(taxonomy: Taxonomy, group_id: str, fallback: str | None = None) -> str:
+    """The label of ``group_id``; a group the taxonomy does not know counts as OTHER_GROUP
+    (or, with ``fallback``, keeps that stored label)."""
+    try:
+        return taxonomy.group(group_id).label
+    except KeyError:
+        return fallback or taxonomy.group(OTHER_GROUP).label
 
-    Returns (enrichment by url, scores by url, stats, the Claude call records). Never raises
-    for Claude problems; a store error while saving is logged and the results are still used
-    for this digest.
+
+def _shared_rows(
+    result: enrich_mod.EnrichResult, taxonomy: Taxonomy, now: datetime
+) -> dict[str, SharedEnrichment]:
+    rows = {}
+    for url, r in result.items.items():
+        group_id = r.group
+        try:
+            label = taxonomy.group(group_id).label
+        except KeyError:  # enrich maps unknown groups to OTHER_GROUP already; defensive
+            logger.warning("group %r of %s is not in the taxonomy; using %r", group_id, url, OTHER_GROUP)
+            group_id, label = OTHER_GROUP, taxonomy.group(OTHER_GROUP).label
+        rows[url] = SharedEnrichment(
+            item_url=url,
+            description=r.description,
+            group_id=group_id,
+            group_label=label,
+            reason=r.reason,
+            scores=r.scores,
+            model=r.model,
+            enriched_at=now,
+            taxonomy_version=taxonomy.version,
+        )
+    return rows
+
+
+def _score_backlog(
+    opts: EnrichOptions, store: Store, names: dict[str, str], now: datetime
+) -> tuple[dict[str, SharedEnrichment], dict, list[enrich_mod.CallRecord]]:
+    """Shared scoring: send every item first seen within SCORING_HORIZON that has no shared
+    enrichment for the current taxonomy version to Claude (whoever it is or was delivered to)
+    and save the results, in every run mode.
+
+    Returns (this run's results by url, the enrichment stats, the Claude call records). Never
+    raises for Claude problems; a store error while saving is logged and the results are still
+    used for this digest.
     """
-    urls = [it.url for it in pending]
-    enrichment = store.get_enrichment(urls)
-    scores = store.get_scores(profile_id, urls)
-    to_send = [it for it in pending if it.url not in enrichment or it.url not in scores]
+    taxonomy = opts.taxonomy
+    todo = store.items_needing_enrichment(now - SCORING_HORIZON, taxonomy.version)
+    # Keys of stats["enrichment"] (runs.jsonl). Changed meaning in M7.1 (shared scoring):
+    #   n_pending: items needing the shared call (first seen within SCORING_HORIZON, delivered
+    #              or not); was "undelivered items of the profile".
+    #   n_cached:  items of this digest scored before this run (set by run_pipeline); was
+    #              "pending items that had enrichment and a score for the profile".
+    #   n_sent / n_enriched / calls / tokens / cost_usd / error: about the shared call, so
+    #              they can cover items that are not in this profile's digest.
     stats: dict = {
         "model": opts.model,
         "fallback_model": opts.fallback_model,
-        "n_pending": len(pending),
-        "n_cached": len(pending) - len(to_send),
+        "taxonomy_version": taxonomy.version,
+        "n_pending": len(todo),
+        "n_cached": 0,
         "n_sent": 0,
         "n_enriched": 0,
         "calls": [],
@@ -188,18 +241,18 @@ def _run_enrichment(
         "cost_usd": None,
         "error": None,
     }
-    if not to_send:
-        return enrichment, scores, stats, []
+    if not todo:
+        return {}, stats, []
     if opts.client is None:
         stats["error"] = opts.unavailable_reason
-        return enrichment, scores, stats, []
+        return {}, stats, []
 
     result = enrich_mod.enrich(
-        to_send, opts.profile, client=opts.client, model=opts.model,
+        todo, taxonomy, client=opts.client, model=opts.model,
         fallback_model=opts.fallback_model, source_names=names,
     )
     stats.update(
-        n_sent=len(to_send),
+        n_sent=len(todo),
         n_enriched=len(result.items),
         calls=[c.as_dict() for c in result.calls],
         models=result.models,
@@ -208,24 +261,35 @@ def _run_enrichment(
         cost_usd=result.cost_usd,
         error=result.error,
     )
-    new_enrichment = {
-        u: Enrichment(u, r.description, r.topic, r.model, now) for u, r in result.items.items()
-    }
-    new_scores = {
-        u: Score(profile_id, u, r.score, r.reason, r.model, now) for u, r in result.items.items()
-    }
+    rows = _shared_rows(result, taxonomy, now)
     try:
-        store.save_enrichment(new_enrichment.values(), new_scores.values())
+        store.save_shared_enrichment(rows.values())
     except Exception as e:  # noqa: BLE001
-        logger.exception("saving enrichment failed; using it for this digest only")
+        logger.exception("saving the shared enrichment failed; using it for this digest only")
         stats["save_error"] = _truncate(f"{type(e).__name__}: {e}")
-    enrichment.update(new_enrichment)
-    scores.update(new_scores)
-    return enrichment, scores, stats, result.calls
+    return rows, stats, result.calls
 
 
-def _enrich_calls(records: list[enrich_mod.CallRecord], profile_id: str) -> list[ClaudeCall]:
-    """Rows for the enrichment calls: each scored items for ``profile_id`` and is split by
+# temporary: replaced by per-subscriber selection in M7.2. Until then the one profile sees
+# every scored item, ranked by its best sub-topic score, under that sub-topic's group.
+def _profile_view(e: SharedEnrichment, taxonomy: Taxonomy) -> _Scored:
+    """The digest's view of one item's shared enrichment: score = its best sub-topic score
+    (0 if none), topic = the label of that sub-topic's group. On a tie between sub-topics of
+    different groups, Claude's primary group wins if it is one of them, else the first in
+    taxonomy order. Sub-topic ids the taxonomy no longer knows are ignored."""
+    order = {t: n for n, t in enumerate(taxonomy.topic_ids)}
+    scores = {t: s for t, s in e.scores.items() if t in order}
+    if not scores:
+        return _Scored(0, _group_label(taxonomy, e.group_id, e.group_label), e.description, e.reason)
+    best = max(scores.values())
+    tied = sorted((t for t, s in scores.items() if s == best), key=order.__getitem__)
+    tied_groups = [taxonomy.group_of(t).id for t in tied]
+    group_id = e.group_id if e.group_id in tied_groups else tied_groups[0]
+    return _Scored(best, taxonomy.group(group_id).label, e.description, e.reason)
+
+
+def _enrich_calls(records: list[enrich_mod.CallRecord]) -> list[ClaudeCall]:
+    """Rows for the shared scoring calls: no profile (they serve every reader), each split by
     source with digest.usage.allocate."""
     rows = []
     for rec in records:
@@ -234,7 +298,7 @@ def _enrich_calls(records: list[enrich_mod.CallRecord], profile_id: str) -> list
             rec.model, rec.input_tokens, rec.cache_creation_input_tokens, rec.cache_read_input_tokens
         )
         shares = allocate(call, rec.item_sizes, rec.prompt_chars, rates)
-        rows.append(ClaudeCall.from_record("enrich", call, profile_id=profile_id, sources=tuple(shares)))
+        rows.append(ClaudeCall.from_record(enrich_mod.CALL_TYPE, call, profile_id=None, sources=tuple(shares)))
     return rows
 
 
@@ -324,10 +388,11 @@ def run_pipeline(
     a run that crashed later are shown next time. ``source_names`` maps source ids to display
     names for items of sources not in ``sources`` (e.g. with ``--only``).
 
-    With ``enrichment=None`` (``--no-enrich``) every pending item is shown, grouped by
-    source, and marked delivered. Otherwise items are enriched with Claude (only those not
-    enriched and scored before), at most MAX_SHOWN are shown, and items Claude could not
-    enrich stay undelivered so a later run enriches them.
+    With ``enrichment=None`` (``--no-enrich``) nothing is scored, and every pending item is
+    shown, grouped by source, and marked delivered. Otherwise the backlog is scored first
+    (shared, see _score_backlog), then at most MAX_SHOWN pending items are shown, ranked on
+    their shared scores (see _profile_view), and items Claude could not score stay
+    undelivered so a later run scores them.
 
     ``mode`` decides what happens once the files are written (see the module docstring);
     ``preview`` and ``send`` need ``sender`` and ``recipients``.
@@ -451,19 +516,26 @@ def run_pipeline(
         # Only the fields of DigestItem reach the digest. RawItem.snippet is untrusted and
         # goes only to the Claude call (JSON-encoded, see digest.enrich).
         if enrichment is None:
-            sel = _select(pending, {}, {}, names, cap=len(pending))
+            sel = _select(pending, {}, names, cap=len(pending))
             deliver, shown_urls = [it.url for it in pending], None
             enriched = False
         else:
-            enr, scores, enrich_stats, enrich_calls = _run_enrichment(
-                enrichment, store, pending, profile_id, names, now
-            )
+            taxonomy = enrichment.taxonomy
+            fresh, enrich_stats, enrich_calls = _score_backlog(enrichment, store, names, now)
             if enrich_calls:  # recorded before composing/sending, which may still fail
-                _record_claude_calls(store, run_id, _elapsed_now(),
-                                     lambda: _enrich_calls(enrich_calls, profile_id))
-            sel = _select(pending, enr, scores, names)
+                _record_claude_calls(store, run_id, _elapsed_now(), lambda: _enrich_calls(enrich_calls))
+            # temporary: replaced by per-subscriber selection in M7.2. The profile's digest is
+            # its undelivered items, ranked on the stored shared scores (plus this run's, in
+            # case saving them failed).
+            urls = [it.url for it in pending]
+            shared = store.get_shared(urls, min_taxonomy_version=taxonomy.version)
+            enrich_stats["n_cached"] = sum(1 for u in urls if u in shared and u not in fresh)
+            shared.update((u, fresh[u]) for u in urls if u in fresh)
+            sel = _select(pending, {u: _profile_view(e, taxonomy) for u, e in shared.items()}, names)
             deliver, shown_urls = sel.deliver, sel.shown
-            enriched = sel.n_unenriched == 0 and enrich_stats["error"] is None
+            # About this digest's items only: the shared call can also fail for items that are
+            # not in it (already delivered, or too old for it); stats["enrichment"]["error"] says so.
+            enriched = sel.n_unenriched == 0
             enrich_stats.update(
                 n_shown=len(sel.shown),
                 n_scored_zero=sel.n_scored_zero,
