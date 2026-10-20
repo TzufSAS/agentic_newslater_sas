@@ -291,3 +291,42 @@ def test_usage_none_cache_fields_are_zero():
     resp = scored(lambda it: 1, usage=Usage(10, 5, None, None))
     r = run([item(1)], FakeClient(resp))
     assert r.tokens == {"input": 10, "output": 5, "cache_creation": 0, "cache_read": 0}
+
+
+# ---------------------------------------------------------------- sizes for cost by source
+
+
+def test_call_record_carries_item_sizes_but_stats_dict_does_not():
+    items = [item(1, snippet="x" * 500), RawItem(url="https://example.com/b", title="B", source_id="s2",
+                                                 published_at=T0, snippet="short")]
+    client = FakeClient(scored(lambda it: 2))
+    r = run(items, client, source_names={"s1": "Source One", "s2": "Source Two"})
+    (rec,) = r.calls
+    kwargs = client.calls[0]
+    assert rec.prompt_chars == len(kwargs["system"]) + len(kwargs["messages"][0]["content"])
+    assert [s.source_id for s in rec.item_sizes] == ["s1", "s2"]
+    big, small = rec.item_sizes
+    assert big.input_chars > small.input_chars + 400
+    # each item's own payload is a part of the prompt
+    assert big.input_chars + small.input_chars < rec.prompt_chars
+    # output: the length of each item's result entry
+    assert big.output_chars and small.output_chars and big.output_chars < small.output_chars + 50
+    d = rec.as_dict()
+    assert "item_sizes" not in d and "prompt_chars" not in d
+    assert set(d) == {"model", "n_items", "request_id", "stop_reason", "input_tokens", "output_tokens",
+                      "cache_creation_input_tokens", "cache_read_input_tokens", "cost_usd", "duration_s", "error"}
+
+
+def test_item_sizes_output_unknown_for_unusable_answers():
+    client = FakeClient(refusal(), text_resp("not json"))
+    r = run([item(1), item(2)], client)
+    assert len(r.calls) == 2
+    for rec in r.calls:
+        assert len(rec.item_sizes) == 2 and all(s.output_chars is None for s in rec.item_sizes)
+        assert all(s.input_chars > 0 for s in rec.item_sizes)
+
+
+def test_item_without_result_entry_gets_no_output_share():
+    r = run([item(1), item(2)], FakeClient(text_resp({"results": [result("i2")]})))
+    assert [s.output_chars for s in r.calls[0].item_sizes][0] == 0
+    assert r.calls[0].item_sizes[1].output_chars > 0

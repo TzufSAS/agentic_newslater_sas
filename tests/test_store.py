@@ -265,8 +265,8 @@ def meta(s: Store, key: str) -> str | None:
 
 
 def test_new_db_is_current_with_deliveries_and_canon_version(store):
-    assert SCHEMA_VERSION == 5
-    assert meta(store, "schema_version") == "5"
+    assert SCHEMA_VERSION == 6
+    assert meta(store, "schema_version") == "6"
     assert meta(store, "canon_version") == str(CANON_VERSION)
     tables = {r[0] for r in store._conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert "deliveries" in tables
@@ -279,7 +279,7 @@ def test_migrates_v1_db_to_current(tmp_path):
     conn.close()
 
     with Store(path) as s:
-        assert meta(s, "schema_version") == "5"
+        assert meta(s, "schema_version") == "6"
         assert meta(s, "canon_version") == str(CANON_VERSION)
         # v1 items survive and are simply undelivered
         assert [i.url for i in s.undelivered_items("me", day(-1))] == ["https://example.com/old"]
@@ -287,7 +287,7 @@ def test_migrates_v1_db_to_current(tmp_path):
         assert s.mark_delivered("me", r, ["https://example.com/old"], day(1)) == 1
         assert s.undelivered_items("me", day(-1)) == []
     with Store(path) as s:  # reopening a migrated DB is a no-op
-        assert meta(s, "schema_version") == "5"
+        assert meta(s, "schema_version") == "6"
         assert s.undelivered_items("me", day(-1)) == []
 
 
@@ -432,7 +432,7 @@ def test_migrates_v2_db_to_current(tmp_path, caplog):
     with caplog.at_level(logging.INFO):
         s = Store(path)
     with s:
-        assert meta(s, "schema_version") == "5"
+        assert meta(s, "schema_version") == "6"
         assert "from v2 to v3" in caplog.text
         # the existing delivery survives and counts as shown
         row = s._conn.execute("SELECT shown FROM deliveries WHERE item_url = 'https://example.com/delivered'").fetchone()
@@ -445,7 +445,7 @@ def test_migrates_v2_db_to_current(tmp_path, caplog):
         )
         assert s.get_scores("me", ["https://example.com/old"])["https://example.com/old"].score == 2
     with Store(path) as s:  # reopening is a no-op
-        assert meta(s, "schema_version") == "5"
+        assert meta(s, "schema_version") == "6"
         assert s.get_enrichment(["https://example.com/old"])["https://example.com/old"].description == "D"
 
 
@@ -595,7 +595,7 @@ def test_migrates_v4_db_to_v5(tmp_path, caplog):
     with caplog.at_level(logging.INFO):
         s = Store(path)
     with s:
-        assert meta(s, "schema_version") == "5"
+        assert meta(s, "schema_version") == "6"
         assert "from v4 to v5 (1 earlier fallback run(s)" in caplog.text
         assert s.db_kind == "live"
         # ok rows -> 1, failed rows -> 0, the pre-v5 fallback run (found via its warning) -> 0;
@@ -613,7 +613,7 @@ def test_migrates_v4_db_to_v5(tmp_path, caplog):
         fetch_on(s, now, fb_result("yt"))
         assert s.days_primary_failing("yt", now) == 3
     with Store(path) as s:  # reopening is a no-op
-        assert meta(s, "schema_version") == "5"
+        assert meta(s, "schema_version") == "6"
         assert primary_ok_rows(s, "yt") == [1, 0, 0, 0]
         assert s._conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 
@@ -640,7 +640,7 @@ def test_v5_migration_is_all_or_nothing(tmp_path, monkeypatch):
         conn.close()
     monkeypatch.undo()
     with Store(path) as s:  # and the migration simply runs again
-        assert meta(s, "schema_version") == "5"
+        assert meta(s, "schema_version") == "6"
         assert primary_ok_rows(s, "yt") == [1, 0, 0]
 
 
@@ -651,3 +651,233 @@ def test_new_db_has_primary_ok_like_a_migrated_one(tmp_path):
     with Store(tmp_path / "old.db") as s:
         old_cols = [tuple(r)[1:] for r in s._conn.execute("PRAGMA table_info(source_runs)")]
     assert new_cols == old_cols and new_cols[-1][0] == "primary_ok"
+
+
+# ---------------------------------------------------------------- schema v6: Claude usage
+
+from digest.enrich import cost_usd  # noqa: E402
+from digest.store import ClaudeCall  # noqa: E402
+from digest.usage import TOKEN_FIELDS, SourceShare  # noqa: E402
+
+HAIKU = "claude-haiku-5-5"
+R1, R4, R6 = "2026-10-14T04:10:00.000000+00:00", "2026-10-16T04:10:00.000000+00:00", "2026-10-18T04:10:00.000000+00:00"
+
+
+def _call(model=HAIKU, n_items=3, inp=3000, out=600, **kw) -> dict:
+    """A CallRecord.as_dict() as pre-v6 runs stored it in stats_json."""
+    return {"model": model, "n_items": n_items, "request_id": kw.pop("request_id", "req_x"),
+            "stop_reason": "end_turn", "input_tokens": inp, "output_tokens": out,
+            "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0,
+            "cost_usd": cost_usd(model, inp, out), "duration_s": 4.2, "error": None, **kw}
+
+
+def _v5_db(path) -> None:
+    """A database as the v5 code left it, with Claude calls only in runs.stats_json."""
+    import json
+
+    from digest import store as store_mod
+
+    conn = sqlite3.connect(path)
+    conn.executescript(store_mod._SCHEMA + store_mod._DELIVERIES + store_mod._V3 + store_mod._V4 + store_mod._V5)
+    extract = _call(n_items=9, inp=20_000, out=1_000, request_id="req_pg")
+    runs = [
+        # 1: an enrich call over 2 blogs items + 1 yt item, and an extract call of source pg
+        (R1, "send", {"sources": {"blogs": {"ok": True}, "pg": {"ok": True, "claude": {"calls": [extract]}}},
+                      "enrichment": {"calls": [_call(request_id="req_1")]}}),
+        (R1.replace("14T", "15T"), "send", "{not json"),  # 2: unreadable stats: skipped
+        (R1.replace("14T", "15T").replace("04:10", "05:10"), "send", {"enrichment": {"calls": []}}),  # 3: no calls
+        # 4: a failed call; nothing of it was saved, so it can't be split by source
+        (R4, "preview", {"enrichment": {"calls": [_call(n_items=2, inp=0, out=0, cost_usd=None, error="boom")]}}),
+        (R4.replace("16T", "17T"), "send", None),  # 5: unfinished run
+        # 6: a refusal and its fallback call: both split by the run's item mix
+        (R6, "send", {"enrichment": {"calls": [
+            _call(n_items=2, inp=2500, out=40, stop_reason="refusal", error="refusal"),
+            _call(model="claude-sonnet-5-5", n_items=2, inp=2500, out=300)]}}),
+    ]
+    for started, mode, stats in runs:
+        stats_json = stats if stats is None or isinstance(stats, str) else json.dumps(stats)
+        conn.execute("INSERT INTO runs(started_at, dry_run, mode, status, stats_json) VALUES (?, 0, ?, 'ok', ?)",
+                     (started, mode, stats_json))
+    items = [  # url, source, run, snippet
+        ("https://e.com/b1", "blogs", 1, "x" * 2000), ("https://e.com/b2", "blogs", 1, "y" * 1500),
+        ("https://e.com/y1", "yt", 1, ""), ("https://e.com/old", "blogs", 1, "re-enriched later"),
+        ("https://e.com/n1", "news", 6, "n" * 300), ("https://e.com/y2", "yt", 6, "z" * 300),
+    ]
+    for url, sid, run, snippet in items:
+        conn.execute("INSERT INTO items(url, source_id, title, snippet, published_at, first_seen_at, first_seen_run_id) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?)", (url, sid, f"Title of {url}", snippet, R1, R1, run))
+    enriched = [("https://e.com/b1", R1), ("https://e.com/b2", R1), ("https://e.com/y1", R1),
+                ("https://e.com/old", R6.replace("18T", "19T")), ("https://e.com/n1", R6), ("https://e.com/y2", R6)]
+    for url, at in enriched:
+        conn.execute("INSERT INTO item_enrichment VALUES (?, 'A description.', 'Other', ?, ?)", (url, HAIKU, at))
+        conn.execute("INSERT INTO item_scores VALUES ('tzuf', ?, 2, 'A reason.', ?, ?)", (url, HAIKU, at))
+    conn.execute("INSERT INTO sends(run_id, profile_id, kind, sent_at, message_id, recipients_count, subject) "
+                 "VALUES (4, 'pat', 'preview', ?, '<m>', 1, 's')", (R4,))
+    conn.execute(f"INSERT INTO meta VALUES ('schema_version', '5'), ('canon_version', '{CANON_VERSION}'), "
+                 "('db_kind', 'live')")
+    conn.commit()
+    conn.close()
+
+
+def call_rows(s: Store) -> list[dict]:
+    return [dict(r) for r in s._conn.execute("SELECT * FROM claude_calls ORDER BY id")]
+
+
+def usage_rows(s: Store, call_id: int) -> dict[str, dict]:
+    return {r["source_id"]: dict(r) for r in s._conn.execute(
+        "SELECT * FROM call_source_usage WHERE call_id = ?", (call_id,))}
+
+
+def assert_shares_add_up(s: Store) -> None:
+    for c in call_rows(s):
+        shares = usage_rows(s, c["id"]).values()
+        if not shares:
+            continue
+        for f in TOKEN_FIELDS:
+            assert sum(u[f] for u in shares) == c[f], (c["id"], f)
+        assert sum(u["n_items"] for u in shares) == c["n_items"]
+        if c["cost_usd"] is None:
+            assert all(u["cost_usd"] is None for u in shares)
+        else:
+            assert round(sum(u["cost_usd"] for u in shares), 8) == round(c["cost_usd"], 8)
+
+
+def test_migrates_v5_db_to_v6_with_backfill(tmp_path, caplog):
+    import logging
+
+    path = tmp_path / "digest.db"
+    _v5_db(path)
+    with caplog.at_level(logging.INFO):
+        s = Store(path)
+    with s:
+        assert meta(s, "schema_version") == "6"
+        assert "from v5 to v6 (5 Claude call(s) backfilled" in caplog.text
+        assert "skipping run 2" in caplog.text
+        rows = call_rows(s)
+        assert [(r["run_id"], r["call_type"], r["profile_id"], r["source_id"], r["model"], r["request_id"])
+                for r in rows] == [
+            (1, "extract", None, "pg", HAIKU, "req_pg"),
+            (1, "enrich", "tzuf", None, HAIKU, "req_1"),
+            (4, "enrich", "pat", None, HAIKU, "req_x"),  # profile from the run's send
+            (6, "enrich", "tzuf", None, HAIKU, "req_x"),
+            (6, "enrich", "tzuf", None, "claude-sonnet-5-5", "req_x"),
+        ]
+        ex, en1, failed, refused, fallback = rows
+        assert (ex["input_tokens"], ex["output_tokens"], ex["n_items"]) == (20_000, 1_000, 9)
+        assert ex["cost_usd"] == pytest.approx(cost_usd(HAIKU, 20_000, 1_000))
+        assert ex["created_at"] == R1 and ex["duration_s"] == 4.2 and ex["stop_reason"] == "end_turn"
+        assert failed["error"] == "boom" and failed["cost_usd"] is None
+        assert refused["stop_reason"] == "refusal" and refused["error"] == "refusal"
+
+        assert usage_rows(s, ex["id"])["pg"]["input_tokens"] == 20_000  # extraction: all to its source
+        u1 = usage_rows(s, en1["id"])
+        assert set(u1) == {"blogs", "yt"}  # "old" was re-enriched by a later run: not matched
+        assert (u1["blogs"]["n_items"], u1["yt"]["n_items"]) == (2, 1)
+        assert u1["blogs"]["input_tokens"] > 2 * u1["yt"]["input_tokens"]  # long snippets cost more
+        assert usage_rows(s, failed["id"]) == {}  # no items could be matched
+        u_ref, u_fb = usage_rows(s, refused["id"]), usage_rows(s, fallback["id"])
+        assert set(u_ref) == set(u_fb) == {"news", "yt"}
+        assert u_ref["news"]["input_tokens"] == u_fb["news"]["input_tokens"]  # same mix for both calls
+        assert_shares_add_up(s)
+
+        by_type = s.claude_usage("call_type")
+        total = sum(c["cost_usd"] for c in (_call(), _call(n_items=9, inp=20_000, out=1_000),
+                                            _call(inp=2500, out=40), _call(model="claude-sonnet-5-5", inp=2500, out=300)))
+        assert by_type["enrich"]["calls"] == 4 and by_type["extract"]["calls"] == 1
+        assert by_type["enrich"]["cost_usd"] + by_type["extract"]["cost_usd"] == pytest.approx(total)
+        by_source = s.claude_usage("source")
+        assert set(by_source) == {"blogs", "yt", "pg", "news"}
+        assert by_source["yt"]["calls"] == 3  # run 1's enrich call and both of run 6
+        # the failed call has no split, so the source totals miss only its (zero) cost
+        assert sum(v["cost_usd"] for v in by_source.values()) == pytest.approx(total)
+        pat = s.claude_usage("profile")["pat"]
+        assert (pat["calls"], pat["input_tokens"], pat["cost_usd"]) == (1, 0, 0.0)  # an unbilled failure
+        assert s.claude_usage("run", run_id=6)[6]["calls"] == 2
+    with Store(path) as s:  # reopening is a no-op
+        assert meta(s, "schema_version") == "6"
+        assert len(call_rows(s)) == 5
+        assert s._conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert s._conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_v6_migration_is_all_or_nothing(tmp_path, monkeypatch):
+    path = tmp_path / "digest.db"
+    _v5_db(path)
+    real = Store._backfill_calls.__func__
+    seen = []
+
+    def crash_on_run_6(cls, conn, run):
+        seen.append(run["id"])
+        if run["id"] == 6:
+            raise RuntimeError("crash halfway")
+        return real(cls, conn, run)
+
+    monkeypatch.setattr(Store, "_backfill_calls", classmethod(crash_on_run_6))
+    with pytest.raises(RuntimeError, match="crash halfway"):
+        Store(path)
+    assert 1 in seen  # rows of run 1 were already written when it crashed
+    conn = sqlite3.connect(path)
+    try:
+        assert conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0] == "5"
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        assert "claude_calls" not in tables and "call_source_usage" not in tables
+    finally:
+        conn.close()
+    monkeypatch.undo()
+    with Store(path) as s:  # and the migration simply runs again
+        assert meta(s, "schema_version") == "6"
+        assert len(call_rows(s)) == 5
+
+
+def schema_of(path) -> list[tuple]:
+    conn = sqlite3.connect(path)
+    try:
+        return conn.execute("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name").fetchall()
+    finally:
+        conn.close()
+
+
+def test_new_db_schema_equals_a_migrated_one(tmp_path):
+    with Store(tmp_path / "new.db"):
+        pass
+    _v5_db(tmp_path / "v5.db")
+    with Store(tmp_path / "v5.db"):
+        pass
+    _v4_db(tmp_path / "v4.db")
+    with Store(tmp_path / "v4.db"):
+        pass
+    new = schema_of(tmp_path / "new.db")
+    assert schema_of(tmp_path / "v5.db") == new == schema_of(tmp_path / "v4.db")
+    assert {"claude_calls", "call_source_usage"} <= {r[1] for r in new}
+
+
+def test_record_claude_calls_and_usage_queries(store):
+    r1 = store.start_run(T0, dry_run=False)
+    r2 = store.start_run(day(1), dry_run=False)
+    enrich_call = ClaudeCall("enrich", HAIKU, 3, 1000, 100, cost_usd=0.00015, profile_id="me", sources=(
+        SourceShare("a", 2, 700, 60, 0, 0, 0.0001), SourceShare("b", 1, 300, 40, 0, 0, 0.00005)))
+    extract_call = ClaudeCall("extract", HAIKU, 9, 500, 50, cost_usd=None, source_id="b",
+                              sources=(SourceShare("b", 9, 500, 50),))
+    ids = store.record_claude_calls(r1, [enrich_call, extract_call], T0)
+    store.record_claude_calls(r2, [ClaudeCall("onboard", HAIKU, 0, 10, 10, cost_usd=0.00001, profile_id="you")], day(1))
+    assert len(ids) == 2
+    row = store._conn.execute("SELECT * FROM claude_calls WHERE id = ?", (ids[0],)).fetchone()
+    assert _from_db(row["created_at"]) == T0 and row["profile_id"] == "me" and row["source_id"] is None
+
+    by_source = store.claude_usage("source")
+    assert by_source["a"]["input_tokens"] == 700 and by_source["a"]["cost_usd"] == pytest.approx(0.0001)
+    assert by_source["b"]["calls"] == 2 and by_source["b"]["input_tokens"] == 800
+    assert by_source["b"]["cost_usd"] is None  # a billed call without a known price
+    by_type = store.claude_usage("call_type")
+    assert set(by_type) == {"enrich", "extract", "onboard"}  # call types are an open set
+    assert store.claude_usage("profile")["me"]["n_items"] == 3
+    assert set(store.claude_usage("call_type", run_id=r2)) == {"onboard"}
+    assert set(store.claude_usage("source", run_id=r2)) == set()
+    with pytest.raises(ValueError):
+        store.claude_usage("model")
+    # all or nothing: a bad row (empty call type) rolls back the whole batch
+    with pytest.raises(sqlite3.IntegrityError):
+        store.record_claude_calls(r2, [enrich_call, ClaudeCall("", HAIKU, 0)], day(1))
+    assert store._conn.execute("SELECT COUNT(*) FROM claude_calls").fetchone()[0] == 3
+    with pytest.raises(ValueError):
+        store.record_claude_calls(r2, [enrich_call], datetime(2026, 3, 1))

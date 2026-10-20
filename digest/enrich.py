@@ -18,13 +18,14 @@ import json
 import logging
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import pydantic
 
 from digest.registry import OTHER_TOPIC, Profile
 from digest.sources.base import RawItem
+from digest.usage import ItemSize
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +60,13 @@ PRICES: dict[str, list[tuple[int | None, dict[str, float]]]] = {
 }
 
 
+def _price(model: str, prompt_tokens: int) -> dict[str, float] | None:
+    tiers = PRICES.get(model)
+    if tiers is None:
+        return None
+    return next(p for limit, p in tiers if limit is None or prompt_tokens <= limit)
+
+
 def cost_usd(
     model: str,
     input_tokens: int,
@@ -67,12 +75,10 @@ def cost_usd(
     cache_read_input_tokens: int = 0,
 ) -> float | None:
     """Cost of one request in USD, or None (with a warning) for a model not in PRICES."""
-    tiers = PRICES.get(model)
-    if tiers is None:
+    price = _price(model, input_tokens + cache_creation_input_tokens + cache_read_input_tokens)
+    if price is None:
         logger.warning("no price known for model %r; cost not computed", model)
         return None
-    prompt = input_tokens + cache_creation_input_tokens + cache_read_input_tokens
-    price = next(p for limit, p in tiers if limit is None or prompt <= limit)
     total = (
         input_tokens * price["input"]
         + cache_creation_input_tokens * price["cache_write"]
@@ -80,6 +86,22 @@ def cost_usd(
         + output_tokens * price["output"]
     ) / 1_000_000
     return round(total, 8)
+
+
+def token_rates(
+    model: str, input_tokens: int, cache_creation_input_tokens: int = 0, cache_read_input_tokens: int = 0
+) -> dict[str, float] | None:
+    """USD per token of each CallRecord token field for one request of ``model`` (the tier
+    depends on the request's prompt length, as in cost_usd); None for a model not in PRICES."""
+    price = _price(model, input_tokens + cache_creation_input_tokens + cache_read_input_tokens)
+    if price is None:
+        return None
+    return {
+        "input_tokens": price["input"] / 1_000_000,
+        "output_tokens": price["output"] / 1_000_000,
+        "cache_creation_input_tokens": price["cache_write"] / 1_000_000,
+        "cache_read_input_tokens": price["cache_read"] / 1_000_000,
+    }
 
 
 # ---------------------------------------------------------------- prompt
@@ -260,9 +282,16 @@ class CallRecord:
     cost_usd: float | None = None
     duration_s: float = 0.0
     error: str | None = None
+    # Not in as_dict() (so not in run stats / runs.jsonl): what the request was made of, so
+    # its tokens can be split by source (digest.usage.allocate). Empty for non-item calls.
+    prompt_chars: int = 0
+    item_sizes: list[ItemSize] = field(default_factory=list)
 
     def as_dict(self) -> dict:
-        return dict(self.__dict__)
+        return {k: v for k, v in self.__dict__.items() if k not in _NOT_IN_STATS}
+
+
+_NOT_IN_STATS = frozenset({"prompt_chars", "item_sizes"})
 
 
 @dataclass
@@ -401,6 +430,33 @@ def _response_text(resp: Any) -> str:
     )
 
 
+def _prompt_sizes(
+    kwargs: dict, items: list[RawItem], id_to_url: dict[str, str], source_names: dict[str, str]
+) -> tuple[int, list[ItemSize]]:
+    """(chars of the whole prompt, input chars of each item's payload), for cost by source.
+    Each payload is encoded on its own, so its indentation differs slightly from the array."""
+    prompt = len(kwargs["system"]) + sum(len(m["content"]) for m in kwargs["messages"])
+    sizes = [
+        ItemSize(it.source_id, len(_safe_json(item_payload(i, it, source_names))))
+        for i, it in zip(id_to_url, items)
+    ]
+    return prompt, sizes
+
+
+def _entry_chars(text: str) -> dict[str, int]:
+    """Chars of each id's entry in the model's "results" (repeated ids add up). Never raises:
+    an answer that is not usable JSON gives {}."""
+    try:
+        results = json.loads(text).get("results")
+    except (ValueError, AttributeError):
+        return {}
+    out: dict[str, int] = {}
+    for raw in results if isinstance(results, list) else []:
+        if isinstance(raw, dict) and isinstance(raw.get("id"), str):
+            out[raw["id"]] = out.get(raw["id"], 0) + len(json.dumps(raw, ensure_ascii=False))
+    return out
+
+
 class _Run:
     """State for one enrich() call: accumulates call records, results and errors."""
 
@@ -418,7 +474,8 @@ class _Run:
 
     def chunk(self, items: list[RawItem], model: str, *, may_split: bool = True, may_fallback: bool = True) -> None:
         kwargs, id_to_url = build_request(items, self.profile, model, self.source_names)
-        rec = CallRecord(model=model, n_items=len(items))
+        prompt_chars, sizes = _prompt_sizes(kwargs, items, id_to_url, self.source_names)
+        rec = CallRecord(model=model, n_items=len(items), prompt_chars=prompt_chars, item_sizes=sizes)
         self.result.calls.append(rec)
         t0 = time.monotonic()
         try:
@@ -472,12 +529,16 @@ class _Run:
                 self._fail(items, f"{model} output was truncated (max_tokens={kwargs['max_tokens']})")
             return
 
+        text = _response_text(resp)
         try:
-            parsed = parse_results(_response_text(resp), id_to_url, self.profile.topics, model)
+            parsed = parse_results(text, id_to_url, self.profile.topics, model)
         except ValueError as e:
             rec.error = _one_line(str(e), ERROR_MAX)
             self._fail(items, f"{model} returned unusable output: {e}")
             return
+        # A usable answer: each item's output share is the size of its own entry (0 if it has none).
+        entry_chars = _entry_chars(text)
+        rec.item_sizes = [replace(s, output_chars=entry_chars.get(i, 0)) for i, s in zip(id_to_url, rec.item_sizes)]
         missing = [u for u in id_to_url.values() if u not in parsed]
         if missing:
             logger.warning("%s returned no valid result for %d of %d item(s)", model, len(missing), len(items))
