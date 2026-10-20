@@ -503,3 +503,18 @@ def test_cli_prints_extraction_cost(tmp_path, extract_like, capsys):
     assert "Extract:  1 call(s) (claude-haiku-5-5) for one: $%.4f" % cost in out
     assert "Tokens:   in=20000 out=1000" in out
     assert "Cost:     $%.4f (enrichment skipped, extraction $%.4f)" % (cost, cost) in out
+
+
+def test_extraction_calls_recorded_per_source(tmp_path, extract_like):
+    srcs = [SourceConfig(id=i, name=i, type=_ExtractLike.type) for i in ("one", "broken")]
+    with Store(tmp_path / "t.db", kind="dry-run") as s:
+        r = run_pipeline(srcs, s, T0, tmp_path / "out", profile_id="me", log_path=tmp_path / "runs.jsonl")
+        rows = [dict(x) for x in s._conn.execute("SELECT * FROM claude_calls ORDER BY id")]
+        assert [(x["run_id"], x["call_type"], x["source_id"], x["profile_id"], x["n_items"], x["input_tokens"])
+                for x in rows] == [(r.run_id, "extract", "one", None, 9, 20_000),
+                                   (r.run_id, "extract", "broken", None, 9, 20_000)]  # a failed fetch still costs
+        by_source = s.claude_usage("source")
+        one = cost_usd("claude-haiku-5-5", 20_000, 1_000)
+        assert set(by_source) == {"one", "broken"}
+        assert by_source["one"]["cost_usd"] == pytest.approx(one)
+        assert by_source["one"]["output_tokens"] == 1_000

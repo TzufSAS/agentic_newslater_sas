@@ -243,7 +243,7 @@ def test_migrates_v3_db_to_current(tmp_path, caplog, name, kind):
         s = Store(path)
     with s:
         assert "from v3 to v4" in caplog.text
-        assert s._conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0] == "5"
+        assert s._conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0] == "6"
         assert s.db_kind == kind
         modes = [r[0] for r in s._conn.execute("SELECT mode FROM runs ORDER BY id")]
         assert modes == ["dry-run", "send"]

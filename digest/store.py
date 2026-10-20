@@ -3,7 +3,8 @@
 Items are user-agnostic and keyed on canonical URL; what a profile has already been
 shown lives in ``deliveries``. Claude's output is split the same way: ``item_enrichment``
 (description, topic) is user-agnostic, ``item_scores`` (score, reason) is per profile.
-Datetimes are stored as
+What the Claude calls cost is in ``claude_calls`` (one row per request) and
+``call_source_usage`` (each call's estimated split by source). Datetimes are stored as
 fixed-width ISO-8601 UTC strings (so they sort lexicographically) and are always
 returned tz-aware UTC. Naive datetimes are rejected with ValueError.
 """
@@ -21,10 +22,11 @@ from pathlib import Path
 
 from digest.sources.base import FetchResult, RawItem
 from digest.urls import CANON_VERSION
+from digest.usage import TOKEN_FIELDS, ItemSize, SourceShare, allocate, whole_call
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 RUN_STATUSES = frozenset({"ok", "partial", "failed"})
 RUN_MODES = frozenset({"dry-run", "preview", "send"})
@@ -148,6 +150,53 @@ UPDATE source_runs SET primary_ok = ok;
 # How run_fetcher worded a successful fallback before v5 (a warning in runs.stats_json).
 _LEGACY_FALLBACK_WARNING = re.compile(r"^primary \(.+?\) failed: .*; used fallback \(.+\)$", re.DOTALL)
 
+# Added in schema v6: Claude usage per API call, and each call's estimated split by source
+# (see digest.usage). Same one-transaction rule as v3-v5; Store._migrate_v6 backfills older runs
+# from runs.stats_json. ``call_type`` is deliberately open ('enrich', 'extract' today; later e.g.
+# 'describe_score', 'onboard'), so it is only checked to be non-empty. ``profile_id`` is the
+# subscriber the call served (NULL when it served none, e.g. 'extract'); ``source_id`` is set
+# only for calls made for a single source. ``cost_usd`` NULL = unknown price. Token shares in
+# call_source_usage add up exactly to their call's tokens.
+_V6 = """
+CREATE TABLE IF NOT EXISTS claude_calls (
+    id                          INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id                      INTEGER NOT NULL REFERENCES runs(id),
+    call_type                   TEXT NOT NULL CHECK (call_type <> ''),
+    profile_id                  TEXT,
+    source_id                   TEXT,
+    model                       TEXT NOT NULL,
+    n_items                     INTEGER NOT NULL,
+    input_tokens                INTEGER NOT NULL DEFAULT 0,
+    output_tokens               INTEGER NOT NULL DEFAULT 0,
+    cache_creation_input_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_input_tokens     INTEGER NOT NULL DEFAULT 0,
+    cost_usd                    REAL,
+    request_id                  TEXT,
+    stop_reason                 TEXT,
+    error                       TEXT,
+    duration_s                  REAL,
+    created_at                  TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_claude_calls_run ON claude_calls(run_id);
+CREATE INDEX IF NOT EXISTS idx_claude_calls_created ON claude_calls(created_at);
+
+CREATE TABLE IF NOT EXISTS call_source_usage (
+    call_id                     INTEGER NOT NULL REFERENCES claude_calls(id),
+    source_id                   TEXT NOT NULL,
+    n_items                     INTEGER NOT NULL,
+    input_tokens                INTEGER NOT NULL DEFAULT 0,
+    output_tokens               INTEGER NOT NULL DEFAULT 0,
+    cache_creation_input_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_input_tokens     INTEGER NOT NULL DEFAULT 0,
+    cost_usd                    REAL,
+    PRIMARY KEY (call_id, source_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_call_source_usage_source ON call_source_usage(source_id);
+"""
+CLAUDE_USAGE_BY = frozenset({"source", "call_type", "profile", "run"})
+
 
 @dataclass(frozen=True)
 class SendRecord:
@@ -160,6 +209,44 @@ class SendRecord:
     message_id: str
     recipients_count: int
     subject: str
+
+
+@dataclass(frozen=True)
+class ClaudeCall:
+    """One Claude API request (failed, refused and retried ones included) and its split by source."""
+
+    call_type: str  # enrich | extract | ... (open set)
+    model: str
+    n_items: int
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_creation_input_tokens: int = 0
+    cache_read_input_tokens: int = 0
+    cost_usd: float | None = None
+    request_id: str | None = None
+    stop_reason: str | None = None
+    error: str | None = None
+    duration_s: float | None = None
+    profile_id: str | None = None
+    source_id: str | None = None
+    sources: tuple[SourceShare, ...] = ()
+
+    @classmethod
+    def from_record(cls, call_type: str, rec: dict, **kw) -> ClaudeCall:
+        """From a digest.enrich.CallRecord.as_dict()-shaped dict (also what fetchers report)."""
+        cost, duration = rec.get("cost_usd"), rec.get("duration_s")
+        return cls(
+            call_type=call_type,
+            model=str(rec.get("model") or "unknown"),
+            n_items=int(rec.get("n_items") or 0),
+            **{f: int(rec.get(f) or 0) for f in TOKEN_FIELDS},
+            cost_usd=None if cost is None else float(cost),
+            request_id=rec.get("request_id") if isinstance(rec.get("request_id"), str) else None,
+            stop_reason=rec.get("stop_reason") if isinstance(rec.get("stop_reason"), str) else None,
+            error=rec.get("error") if isinstance(rec.get("error"), str) else None,
+            duration_s=None if duration is None else float(duration),
+            **kw,
+        )
 
 
 @dataclass(frozen=True)
@@ -275,6 +362,14 @@ class Store:
                     "migrated database schema from v%d to v5 (%d earlier fallback run(s) marked primary_ok = 0)",
                     version, n,
                 )
+        if version < 6:
+            # v5 -> v6: claude_calls + call_source_usage, backfilled from run stats.
+            n = self._migrate_v6()
+            if row is not None:
+                logger.info(
+                    "migrated database schema from v%d to v6 (%d Claude call(s) backfilled from run stats)",
+                    version, n,
+                )
         self._record_canon_version()
         return row is None
 
@@ -303,6 +398,117 @@ class Store:
             conn.executemany("UPDATE source_runs SET primary_ok = 0 WHERE id = ?", fallback_rows)
             conn.execute("UPDATE meta SET value = '5' WHERE key = 'schema_version'")
         return len(fallback_rows)
+
+    def _migrate_v6(self) -> int:
+        """Add the Claude usage tables in one transaction (a crash leaves the DB at v5 and the
+        migration simply runs again), with one ``claude_calls`` row per call found in older
+        runs' stats_json. A run whose stats can't be read is skipped (and logged); it never
+        stops the migration. Returns how many call rows were backfilled."""
+        with self._tx() as conn:
+            for stmt in filter(str.strip, _V6.split(";")):
+                conn.execute(stmt)
+            n = 0
+            for run in conn.execute(
+                "SELECT id, started_at, stats_json FROM runs WHERE stats_json IS NOT NULL ORDER BY id"
+            ).fetchall():
+                try:
+                    calls = self._backfill_calls(conn, run)
+                except (ValueError, TypeError, KeyError, AttributeError) as e:
+                    logger.warning("v6 backfill: skipping run %s, unreadable stats (%s: %s)",
+                                   run["id"], type(e).__name__, e)
+                    continue
+                for call in calls:
+                    self._insert_claude_call(conn, run["id"], call, run["started_at"])
+                n += len(calls)
+            conn.execute("UPDATE meta SET value = '6' WHERE key = 'schema_version'")
+        return n
+
+    @classmethod
+    def _backfill_calls(cls, conn: sqlite3.Connection, run: sqlite3.Row) -> list[ClaudeCall]:
+        """The Claude calls recorded in one pre-v6 run's stats, in the order the pipeline makes
+        them (fetch-time extraction first, then enrichment). Raises on malformed stats."""
+        from digest import enrich as en  # only needed for this one-time backfill
+
+        stats = json.loads(run["stats_json"])
+        if not isinstance(stats, dict):
+            raise ValueError("stats_json is not an object")
+        calls: list[ClaudeCall] = []
+        for sid, s in (stats.get("sources") or {}).items():
+            for rec in ((s or {}).get("claude") or {}).get("calls") or []:
+                calls.append(ClaudeCall.from_record("extract", rec, source_id=sid, sources=tuple(whole_call(rec, sid))))
+        enrich_calls = (stats.get("enrichment") or {}).get("calls") or []
+        if not enrich_calls:
+            return calls
+        profile_id = cls._backfill_profile(conn, run)
+        prompt_chars, sizes = cls._backfill_item_sizes(conn, run["started_at"], profile_id)
+        for rec in enrich_calls:
+            rates = en.token_rates(
+                str(rec.get("model")), int(rec.get("input_tokens") or 0),
+                int(rec.get("cache_creation_input_tokens") or 0), int(rec.get("cache_read_input_tokens") or 0),
+            )
+            # Which item went to which call is not recorded; when a run made several calls
+            # (chunks, retries) each is split by the mix of all items the run enriched.
+            calls.append(ClaudeCall.from_record(
+                "enrich", rec, profile_id=profile_id, sources=tuple(allocate(rec, sizes, prompt_chars, rates)),
+            ))
+        return calls
+
+    @staticmethod
+    def _backfill_profile(conn: sqlite3.Connection, run: sqlite3.Row) -> str | None:
+        """The profile a pre-v6 run scored for (runs has no profile_id): the scores it wrote
+        (scored_at is the run's start time), else its sends, else its deliveries. None if
+        unknown or ambiguous."""
+        for sql, param in (
+            ("SELECT DISTINCT profile_id FROM item_scores WHERE scored_at = ?", run["started_at"]),
+            ("SELECT DISTINCT profile_id FROM sends WHERE run_id = ?", run["id"]),
+            ("SELECT DISTINCT profile_id FROM deliveries WHERE run_id = ?", run["id"]),
+        ):
+            rows = conn.execute(sql, (param,)).fetchall()
+            if rows:
+                return rows[0][0] if len(rows) == 1 else None
+        return None
+
+    @staticmethod
+    def _backfill_item_sizes(
+        conn: sqlite3.Connection, started_at: str, profile_id: str | None
+    ) -> tuple[int, list[ItemSize]]:
+        """(approximate prompt chars, item sizes) of what a pre-v6 run sent to Claude.
+
+        The pipeline stamps enrichment and scores with the run's start time, so the run's items
+        are the item_enrichment rows with ``enriched_at = started_at`` (an item re-enriched by a
+        later run has moved on and is missed). Payloads are rebuilt from ``items`` with the
+        source id standing in for the source's display name, answers from the stored
+        description/topic/score/reason, and the prompt from the current templates without the
+        profile text, so the sizes are close to, not exactly, what was sent.
+        """
+        from digest import enrich as en
+
+        rows = conn.execute(
+            "SELECT i.source_id, i.title, i.published_at, i.tags_json, i.snippet, "
+            "e.description, e.topic, s.score, s.reason "
+            "FROM item_enrichment e JOIN items i ON i.url = e.item_url "
+            "LEFT JOIN item_scores s ON s.item_url = e.item_url AND s.profile_id IS ? AND s.scored_at = e.enriched_at "
+            "WHERE e.enriched_at = ? ORDER BY i.published_at IS NULL, i.published_at DESC, i.rowid ASC",
+            (profile_id, started_at),
+        ).fetchall()
+        payloads, sizes = [], []
+        for n, r in enumerate(rows, start=1):
+            published = _from_db(r["published_at"])
+            payload = {
+                "id": f"i{n}",
+                "title": r["title"],
+                "source": r["source_id"],
+                "published": published.date().isoformat() if published else None,
+                "tags": json.loads(r["tags_json"]),
+                "snippet": r["snippet"],
+            }
+            answer = {"id": f"i{n}", "topic": r["topic"], "description": r["description"],
+                      "score": r["score"] if r["score"] is not None else 0, "reason": r["reason"] or ""}
+            payloads.append(payload)
+            sizes.append(ItemSize(r["source_id"], len(en._safe_json(payload)),
+                                  len(json.dumps(answer, ensure_ascii=False))))
+        user = en.USER_TEMPLATE.format(interests="", topics="[]", items=en._safe_json(payloads), n=len(payloads))
+        return len(en.SYSTEM_PROMPT) + len(user), sizes
 
     def _init_db_kind(self, kind_for_new_db: str | None) -> str:
         row = self._conn.execute("SELECT value FROM meta WHERE key = 'db_kind'").fetchone()
@@ -614,6 +820,62 @@ class Store:
                     "model = excluded.model, scored_at = excluded.scored_at",
                     (s.profile_id, s.item_url, s.score, s.reason, s.model, _to_db(s.scored_at, "scored_at")),
                 )
+
+    # -- Claude usage --------------------------------------------------------
+
+    @staticmethod
+    def _insert_claude_call(conn: sqlite3.Connection, run_id: int, call: ClaudeCall, created: str) -> int:
+        cur = conn.execute(
+            "INSERT INTO claude_calls(run_id, call_type, profile_id, source_id, model, n_items, "
+            "input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens, "
+            "cost_usd, request_id, stop_reason, error, duration_s, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (run_id, call.call_type, call.profile_id, call.source_id, call.model, call.n_items,
+             *(getattr(call, f) for f in TOKEN_FIELDS),
+             call.cost_usd, call.request_id, call.stop_reason, call.error, call.duration_s, created),
+        )
+        call_id = int(cur.lastrowid)
+        conn.executemany(
+            "INSERT INTO call_source_usage(call_id, source_id, n_items, input_tokens, output_tokens, "
+            "cache_creation_input_tokens, cache_read_input_tokens, cost_usd) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [(call_id, s.source_id, s.n_items, *(getattr(s, f) for f in TOKEN_FIELDS), s.cost_usd)
+             for s in call.sources],
+        )
+        return call_id
+
+    def record_claude_calls(self, run_id: int, calls: Iterable[ClaudeCall], created_at: datetime) -> list[int]:
+        """Store Claude calls of ``run_id`` with their per-source split, all or nothing.
+        Returns the new call ids."""
+        created = _to_db(created_at, "created_at")
+        with self._tx() as conn:
+            return [self._insert_claude_call(conn, run_id, c, created) for c in calls]
+
+    def claude_usage(self, by: str, run_id: int | None = None) -> dict:
+        """Recorded Claude usage grouped by ``by``: "source" (from each call's split by source;
+        calls with no split are not counted), "call_type", "profile" or "run".
+
+        Each value is {"calls", "n_items", <TOKEN_FIELDS>, "cost_usd"}; cost_usd is None when a
+        billed call has an unknown price. ``run_id`` limits it to one run.
+        """
+        if by not in CLAUDE_USAGE_BY:
+            raise ValueError(f"by must be one of {sorted(CLAUDE_USAGE_BY)}, got {by!r}")
+        # x: the rows whose tokens/cost are summed
+        if by == "source":
+            frm, run_col = "call_source_usage x JOIN claude_calls c ON c.id = x.call_id", "c.run_id"
+            key, calls = "x.source_id", "COUNT(DISTINCT x.call_id)"
+        else:
+            frm, run_col = "claude_calls x", "x.run_id"
+            key, calls = "x." + {"call_type": "call_type", "profile": "profile_id", "run": "run_id"}[by], "COUNT(*)"
+        where = f" WHERE {run_col} = ?" if run_id is not None else ""
+        rows = self._conn.execute(
+            f"SELECT {key} AS k, {calls} AS calls, SUM(x.n_items) AS n_items, "
+            + "".join(f"SUM(x.{f}) AS {f}, " for f in TOKEN_FIELDS)
+            + "CASE WHEN SUM(x.cost_usd IS NULL AND x.input_tokens + x.output_tokens > 0) > 0 THEN NULL "
+            "ELSE ROUND(TOTAL(x.cost_usd), 8) END AS cost_usd "
+            f"FROM {frm}{where} GROUP BY {key} ORDER BY {key}",
+            (run_id,) if run_id is not None else (),
+        ).fetchall()
+        return {r["k"]: {name: r[name] for name in ("calls", "n_items", *TOKEN_FIELDS, "cost_usd")} for r in rows}
 
     # -- sources -----------------------------------------------------------
 

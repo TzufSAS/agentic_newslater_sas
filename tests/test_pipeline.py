@@ -720,3 +720,95 @@ def test_no_enrich_keeps_m2_behaviour(tmp_path, store, scripted):
     assert r.items_new == 12  # no cap without Claude
     assert "enrichment" not in r.stats
     assert len(deliveries(store)) == 12 and set(deliveries(store).values()) == {1}
+
+
+# ---------------------------------------------------------------- Claude usage rows
+
+
+def claude_calls(store) -> list[dict]:
+    return [dict(r) for r in store._conn.execute("SELECT * FROM claude_calls ORDER BY id")]
+
+
+def source_usage(store, call_id) -> dict[str, dict]:
+    return {r["source_id"]: dict(r) for r in store._conn.execute(
+        "SELECT * FROM call_source_usage WHERE call_id = ?", (call_id,))}
+
+
+def assert_split_adds_up(store, call) -> None:
+    shares = source_usage(store, call["id"]).values()
+    for f in ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "n_items"):
+        assert sum(u[f] for u in shares) == call[f], f
+    assert round(sum(u["cost_usd"] for u in shares), 8) == round(call["cost_usd"], 8)
+
+
+def test_enrichment_call_recorded_with_split_by_source(tmp_path, store, scripted):
+    scripted["a"] = [many(3, "a")]
+    scripted["b"] = [many(1, "b")]
+    r = go(tmp_path, [ssrc("a"), ssrc("b")], T0 + timedelta(days=1), store,
+           enrichment=opts(FakeClient(scored(lambda it: 2))))
+    (call,) = claude_calls(store)
+    assert (call["run_id"], call["call_type"], call["profile_id"], call["source_id"]) == (r.run_id, "enrich", "me", None)
+    assert (call["model"], call["n_items"], call["input_tokens"], call["output_tokens"]) == ("claude-haiku-5-5", 4, 1000, 500)
+    assert call["cost_usd"] == pytest.approx(r.stats["enrichment"]["cost_usd"])
+    assert (call["request_id"], call["stop_reason"], call["error"]) == ("req_test", "end_turn", None)
+    usage = source_usage(store, call["id"])
+    assert set(usage) == {"a", "b"} and (usage["a"]["n_items"], usage["b"]["n_items"]) == (3, 1)
+    assert usage["a"]["input_tokens"] > usage["b"]["input_tokens"]
+    assert_split_adds_up(store, call)
+    assert store.claude_usage("source")["a"]["cost_usd"] == pytest.approx(usage["a"]["cost_usd"])
+    # stats and the run log keep their shape: no per-item sizes in them
+    assert "item_sizes" not in r.stats["enrichment"]["calls"][0]
+    assert "item_sizes" not in (tmp_path / "logs" / "runs.jsonl").read_text()
+
+
+def test_refusal_and_fallback_give_two_call_rows(tmp_path, store, scripted):
+    from fake_claude import StopDetails, text_resp
+
+    scripted["a"] = [many(2, "a")]
+    refusal = text_resp("", stop_reason="refusal", stop_details=StopDetails(category="cyber"))
+    go(tmp_path, [ssrc("a")], T0 + timedelta(days=1), store, enrichment=opts(FakeClient(refusal, scored(lambda it: 2))))
+    first, second = claude_calls(store)
+    assert (first["model"], first["stop_reason"], first["error"]) == ("claude-haiku-5-5", "refusal", "refusal (category cyber)")
+    assert (second["model"], second["stop_reason"], second["error"]) == ("claude-sonnet-5-5", "end_turn", None)
+    for call in (first, second):
+        assert call["profile_id"] == "me" and call["n_items"] == 2
+        assert set(source_usage(store, call["id"])) == {"a"}
+        assert_split_adds_up(store, call)
+
+
+def test_no_pending_items_or_no_enrich_records_no_calls(tmp_path, store, scripted):
+    scripted["a"] = [many(1, "a"), FetchResult("a", [], True)]
+    client = FakeClient(scored(lambda it: 2))
+    go(tmp_path, [ssrc("a")], T0 + timedelta(days=1), store, enrichment=opts(client))
+    assert len(claude_calls(store)) == 1
+    go(tmp_path, [ssrc("a")], T0 + timedelta(days=2), store, enrichment=opts(client))  # nothing pending
+    assert len(client.calls) == 1 and len(claude_calls(store)) == 1
+    scripted["b"] = [many(2, "b")]
+    go(tmp_path, [ssrc("b")], T0 + timedelta(days=3), store)  # --no-enrich
+    o = EnrichOptions(PROFILE, None, unavailable_reason="no key")
+    go(tmp_path, [ssrc("b")], T0 + timedelta(days=4), store, enrichment=o)  # no client
+    assert len(claude_calls(store)) == 1
+
+
+def test_calls_recorded_even_if_composing_fails(tmp_path, store, scripted, monkeypatch):
+    import digest.pipeline as pipeline
+
+    scripted["a"] = [many(2, "a")]
+    monkeypatch.setattr(pipeline, "render", lambda d: 1 / 0)
+    r = go(tmp_path, [ssrc("a")], T0 + timedelta(days=1), store, enrichment=opts(FakeClient(scored(lambda it: 2))))
+    assert r.status == "failed"
+    assert [c["run_id"] for c in claude_calls(store)] == [r.run_id]
+
+
+def test_recording_usage_failure_never_fails_the_run(tmp_path, store, scripted, monkeypatch, caplog):
+    scripted["a"] = [many(2, "a")]
+
+    def broken(self, run_id, calls, created_at):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(Store, "record_claude_calls", broken)
+    with caplog.at_level("ERROR"):
+        r = go(tmp_path, [ssrc("a")], T0 + timedelta(days=1), store,
+               enrichment=opts(FakeClient(scored(lambda it: 2))))
+    assert r.status == "ok" and r.items_new == 2 and r.error is None
+    assert "recording Claude usage of run" in caplog.text

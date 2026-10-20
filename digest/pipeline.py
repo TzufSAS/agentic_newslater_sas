@@ -15,7 +15,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -26,7 +26,8 @@ from digest.models import Digest, DigestItem, SourceAlert
 from digest.registry import Profile
 from digest.sources.base import RawItem, SourceConfig, fallback_unavailable_message, run_fetcher
 from digest.send import Sender
-from digest.store import RUN_MODES, Enrichment, Score, SendRecord, Store
+from digest.store import RUN_MODES, ClaudeCall, Enrichment, Score, SendRecord, Store
+from digest.usage import allocate, whole_call
 
 logger = logging.getLogger(__name__)
 
@@ -162,11 +163,12 @@ def _run_enrichment(
     profile_id: str,
     names: dict[str, str],
     now: datetime,
-) -> tuple[dict[str, Enrichment], dict[str, Score], dict]:
+) -> tuple[dict[str, Enrichment], dict[str, Score], dict, list[enrich_mod.CallRecord]]:
     """Load stored enrichment/scores, send only the missing items to Claude, save the results.
 
-    Returns (enrichment by url, scores by url, stats). Never raises for Claude problems;
-    a store error while saving is logged and the results are still used for this digest.
+    Returns (enrichment by url, scores by url, stats, the Claude call records). Never raises
+    for Claude problems; a store error while saving is logged and the results are still used
+    for this digest.
     """
     urls = [it.url for it in pending]
     enrichment = store.get_enrichment(urls)
@@ -187,10 +189,10 @@ def _run_enrichment(
         "error": None,
     }
     if not to_send:
-        return enrichment, scores, stats
+        return enrichment, scores, stats, []
     if opts.client is None:
         stats["error"] = opts.unavailable_reason
-        return enrichment, scores, stats
+        return enrichment, scores, stats, []
 
     result = enrich_mod.enrich(
         to_send, opts.profile, client=opts.client, model=opts.model,
@@ -219,7 +221,39 @@ def _run_enrichment(
         stats["save_error"] = _truncate(f"{type(e).__name__}: {e}")
     enrichment.update(new_enrichment)
     scores.update(new_scores)
-    return enrichment, scores, stats
+    return enrichment, scores, stats, result.calls
+
+
+def _enrich_calls(records: list[enrich_mod.CallRecord], profile_id: str) -> list[ClaudeCall]:
+    """Rows for the enrichment calls: each scored items for ``profile_id`` and is split by
+    source with digest.usage.allocate."""
+    rows = []
+    for rec in records:
+        call = rec.as_dict()
+        rates = enrich_mod.token_rates(
+            rec.model, rec.input_tokens, rec.cache_creation_input_tokens, rec.cache_read_input_tokens
+        )
+        shares = allocate(call, rec.item_sizes, rec.prompt_chars, rates)
+        rows.append(ClaudeCall.from_record("enrich", call, profile_id=profile_id, sources=tuple(shares)))
+    return rows
+
+
+def _extract_calls(source_id: str, calls: list[dict]) -> list[ClaudeCall]:
+    """Rows for a fetcher's Claude calls (claude_extract): each belongs wholly to its source."""
+    return [
+        ClaudeCall.from_record("extract", c, source_id=source_id, sources=tuple(whole_call(c, source_id)))
+        for c in calls
+    ]
+
+
+def _record_claude_calls(
+    store: Store, run_id: int, at: datetime, build: Callable[[], list[ClaudeCall]]
+) -> None:
+    """Store Claude usage rows. Bookkeeping only: any error is logged and the run goes on."""
+    try:
+        store.record_claude_calls(run_id, build(), at)
+    except Exception:  # noqa: BLE001
+        logger.exception("recording Claude usage of run %d failed; the run goes on", run_id)
 
 
 def _call_totals(calls: list[dict]) -> tuple[dict[str, int] | None, float | None]:
@@ -308,6 +342,9 @@ def run_pipeline(
     run_id = store.start_run(now, dry_run=dry_run, mode=mode)
     names = {**(source_names or {}), **{s.id: s.name for s in sources}}
 
+    def _elapsed_now() -> datetime:
+        return now + timedelta(seconds=time.monotonic() - t_start)
+
     alerts: list[SourceAlert] = []
     source_stats: dict[str, dict] = {}
     fetch_calls: dict[str, list[dict]] = {}  # Claude calls made by fetchers, per source
@@ -335,6 +372,9 @@ def run_pipeline(
         n_inserted += len(new)
         if result.calls:
             fetch_calls[source.id] = list(result.calls)
+            # Recorded right away (they were paid for even if the run fails later).
+            _record_claude_calls(store, run_id, _elapsed_now(),
+                                 lambda: _extract_calls(source.id, result.calls))
 
         stat = source_stats[source.id] = {
             "ok": result.ok,
@@ -415,7 +455,12 @@ def run_pipeline(
             deliver, shown_urls = [it.url for it in pending], None
             enriched = False
         else:
-            enr, scores, enrich_stats = _run_enrichment(enrichment, store, pending, profile_id, names, now)
+            enr, scores, enrich_stats, enrich_calls = _run_enrichment(
+                enrichment, store, pending, profile_id, names, now
+            )
+            if enrich_calls:  # recorded before composing/sending, which may still fail
+                _record_claude_calls(store, run_id, _elapsed_now(),
+                                     lambda: _enrich_calls(enrich_calls, profile_id))
             sel = _select(pending, enr, scores, names)
             deliver, shown_urls = sel.deliver, sel.shown
             enriched = sel.n_unenriched == 0 and enrich_stats["error"] is None
@@ -451,9 +496,6 @@ def run_pipeline(
         logger.exception("building the digest failed; items stay undelivered for the next run")
         error = f"{type(e).__name__}: {e}"
         n_shown = 0
-
-    def _elapsed_now() -> datetime:
-        return now + timedelta(seconds=time.monotonic() - t_start)
 
     send_info: dict | None = None
     n_marked = 0
