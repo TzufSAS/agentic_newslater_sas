@@ -679,6 +679,14 @@ def test_second_run_without_new_items_makes_no_claude_call(tmp_path, store):
     assert r2.status == "ok" and len(claude_calls(store)) == 1
 
 
+def test_debug_dir_keeps_the_scores(tmp_path, store, monkeypatch):
+    monkeypatch.setenv("DIGEST_DEBUG_DIR", str(tmp_path / "debug"))
+    go(tmp_path, [src()], T0, store, enrichment=opts(FakeClient(one_topic(lambda it: 3))))
+    (dump,) = (tmp_path / "debug").glob("scores-*.json")
+    rows = json.loads(dump.read_text())
+    assert len(rows) == 2 and {r["source"] for r in rows} == {"Name good"}  # display name
+    assert all(r["scores"] == {"agent-frameworks": 3} and r["group"] == "ai-agents" and r["reason"] for r in rows)
+
 def _store_items(store, at: datetime, *names: str) -> list[str]:
     """Store items s/<name>, first seen at ``at`` (as a fetch of a run then); returns their urls."""
     run = store.start_run(at, dry_run=True)

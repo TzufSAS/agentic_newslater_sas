@@ -32,6 +32,7 @@ from digest.send import Sender
 from digest.store import RUN_MODES, ClaudeCall, SendRecord, SharedEnrichment, Store
 from digest.topics import OTHER_GROUP, Taxonomy
 from digest.usage import allocate, whole_call
+from scrapers import save_debug
 
 logger = logging.getLogger(__name__)
 
@@ -262,6 +263,14 @@ def _score_backlog(
         error=result.error,
     )
     rows = _shared_rows(result, taxonomy, now)
+    # With $DIGEST_DEBUG_DIR set (workflow input debug=true), keep what Claude decided per item,
+    # so scoring can be reviewed even on dry runs, which never save the DB.
+    titles = {it.url: (it.title, names.get(it.source_id, it.source_id)) for it in todo}
+    save_debug(f"scores-{now:%Y%m%dT%H%M%S}.json", [
+        {"title": titles[u][0], "source": titles[u][1], "url": u, "group": r.group_id,
+         "scores": dict(r.scores), "reason": r.reason, "description": r.description}
+        for u, r in rows.items()
+    ])
     try:
         store.save_shared_enrichment(rows.values())
     except Exception as e:  # noqa: BLE001
