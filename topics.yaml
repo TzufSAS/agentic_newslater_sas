@@ -21,6 +21,8 @@ guidance: |
   - HR, hiring, job posts, awards, or purely organizational/company news;
   - content unrelated to SAS, analytics, data or AI.
   SAS 9.x content is NOT excluded: it has its own sub-topic (sas9-migration).
+  Code updates (GitHub commits): bug fixes, docs and maintenance score at most 2; a 3 needs a
+  release or a notable new feature shown in the commit messages.
 
 groups:
   - id: ai-agents
