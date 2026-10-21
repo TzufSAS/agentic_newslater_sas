@@ -1,4 +1,4 @@
-"""Sending the digest by email.
+"""Sending the digest emails.
 
 ``Sender`` is the seam: the pipeline only calls ``send(...)`` and gets a message id back, so
 Microsoft Graph (or anything else) can replace SMTP later. ``SmtpSender`` talks to Office365
@@ -7,8 +7,8 @@ SMTP (STARTTLS + login). Configuration comes only from the environment:
     SMTP_SERVER, SMTP_PORT, EMAIL_USERNAME, EMAIL_PASSWORD
     ADMIN_EMAIL        the maintainer: receives the admin/health email, and is the address
                        subscribers are told to write to (see ``admin_email_from_env``)
-    EMAIL_RECIPIENTS   (comma-separated) LEGACY: the single shared digest list, used only until
-                       the per-subscriber go-live, when it and ``recipients_from_env`` are removed
+
+Subscriber addresses are not configuration: they come from the subscriber source.
 
 ``SmtpSender.send`` is a one-shot (connect, login, send one message, quit). For many messages
 (one per subscriber) use ``with sender.session() as s: s.send(...)``: it logs in once, on the
@@ -41,7 +41,6 @@ logger = logging.getLogger(__name__)
 
 SMTP_TIMEOUT_S = 60
 SMTP_ENV_VARS = ("SMTP_SERVER", "SMTP_PORT", "EMAIL_USERNAME", "EMAIL_PASSWORD")
-RECIPIENTS_ENV_VAR = "EMAIL_RECIPIENTS"  # legacy until the per-subscriber go-live
 ADMIN_ENV_VAR = "ADMIN_EMAIL"
 
 # A deliberately strict address check: one @, no whitespace, no header/structure characters.
@@ -80,20 +79,6 @@ def _check_address(addr: str, name: str) -> str:
     if not _ADDRESS.match(addr):
         raise SendConfigError(f"{name} contains an invalid email address")
     return addr
-
-
-def recipients_from_env(env: Mapping[str, str] | None = None) -> list[str]:
-    """EMAIL_RECIPIENTS split on commas, stripped, de-duplicated (order kept)."""
-    env = os.environ if env is None else env
-    raw = _require(env, RECIPIENTS_ENV_VAR)
-    out: list[str] = []
-    for part in raw.split(","):
-        addr = part.strip()
-        if addr and addr.lower() not in {a.lower() for a in out}:
-            out.append(_check_address(addr, RECIPIENTS_ENV_VAR))
-    if not out:
-        raise SendConfigError(f"{RECIPIENTS_ENV_VAR} has no addresses")
-    return out
 
 
 def admin_email_from_env(env: Mapping[str, str] | None = None) -> str:

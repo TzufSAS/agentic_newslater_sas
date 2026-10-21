@@ -1,4 +1,4 @@
-"""Render a Digest, a subscriber Issue or an AdminReport to (html, text).
+"""Render a subscriber Issue or an AdminReport to (html, text).
 
 All item text originates from scraped pages and is untrusted:
   * HTML is rendered through a Jinja environment with autoescaping on.
@@ -9,8 +9,7 @@ All item text originates from scraped pages and is untrusted:
     extra lines into the plain-text version.
 
 Subscriber issues (`render_issue`) and the admin health email (`render_admin`)
-follow the same rules and share row macros / a page layout; the Digest
-templates are kept as they are.
+follow the same rules and share row macros / a page layout.
 """
 
 from __future__ import annotations
@@ -24,7 +23,7 @@ from zoneinfo import ZoneInfo
 
 from jinja2 import Environment, PackageLoader, StrictUndefined, select_autoescape
 
-from digest.models import AdminReport, Digest, DigestItem, Issue, IssueItem, SourceAlert
+from digest.models import AdminReport, Issue, IssueItem, SourceAlert
 
 TZ = ZoneInfo("Asia/Jerusalem")
 TEXT_WIDTH = 72
@@ -97,7 +96,7 @@ def _day_label(d: date) -> str:
     return f"{_WEEKDAYS[d.weekday()]} {d.day} {_MONTHS[d.month - 1]}"
 
 
-def _newest_key(it: DigestItem | IssueItem):
+def _newest_key(it: IssueItem):
     # newest first; undated last; stable tie-break on title
     ts = _local(it.published_at).timestamp() if it.published_at else float("-inf")
     return (-ts, it.title.lower())
@@ -122,7 +121,7 @@ class _Section:
     accent: bool = False  # "Top picks" gets a highlighted heading
 
 
-def _meta_line(it: DigestItem | IssueItem, *, show_source: bool) -> str:
+def _meta_line(it: IssueItem, *, show_source: bool) -> str:
     bits = []
     if show_source:
         bits.append(_clean(it.source_name))
@@ -133,71 +132,6 @@ def _meta_line(it: DigestItem | IssueItem, *, show_source: bool) -> str:
     if author:
         bits.append(f"by {author}")
     return " · ".join(bits)
-
-
-def _item_view(it: DigestItem, *, show_source: bool) -> _ItemView:
-    return _ItemView(
-        title=_clean(it.title) or "(untitled)",
-        url=safe_url(it.url),
-        meta=_meta_line(it, show_source=show_source),
-        topic=_clean(it.topic),
-        description=_clean(it.description),
-        reason=_clean(it.reason),
-    )
-
-
-def _is_scored(d: Digest) -> bool:
-    return any(it.score is not None for it in d.items)
-
-
-def _visible_items(d: Digest) -> list[DigestItem]:
-    # Score 0 is omitted entirely; unscored items (None) are kept.
-    return [it for it in d.items if it.score != 0]
-
-
-def _sections(d: Digest) -> list[_Section]:
-    items = _visible_items(d)
-    if not items:
-        return []
-
-    if not _is_scored(d):
-        by_source: dict[str, list[DigestItem]] = {}
-        for it in items:
-            by_source.setdefault(_clean(it.source_name) or it.source_id, []).append(it)
-        return [
-            _Section(name, [_item_view(i, show_source=False)
-                            for i in sorted(by_source[name], key=_newest_key)])
-            for name in sorted(by_source, key=str.lower)
-        ]
-
-    sections: list[_Section] = []
-    top = sorted((i for i in items if i.score == 3), key=_newest_key)
-    if top:
-        sections.append(_Section(
-            "Top picks", [_item_view(i, show_source=True) for i in top], accent=True))
-
-    rest = [i for i in items if i.score is not None and i.score != 3]
-    unscored = [i for i in items if i.score is None]
-    by_topic: dict[str, list[DigestItem]] = {}
-    for it in rest:
-        by_topic.setdefault(_clean(it.topic) or "Other", []).append(it)
-    # Groups: best score in the group first, then bigger groups, then name;
-    # the catch-all "Other" group is always last (before "Not yet summarized").
-    order = sorted(by_topic, key=lambda t: (
-        t == "Other",
-        -max(i.score or 0 for i in by_topic[t]),
-        -len(by_topic[t]),
-        t.lower(),
-    ))
-    for t in order:
-        grp = sorted(by_topic[t], key=lambda i: (-(i.score or 0),) + _newest_key(i))
-        sections.append(_Section(t, [_item_view(i, show_source=True) for i in grp]))
-    if unscored:
-        # Claude could not enrich these (see the alert); they come after every scored item.
-        sections.append(_Section(
-            "Not yet summarized",
-            [_item_view(i, show_source=True) for i in sorted(unscored, key=_newest_key)]))
-    return sections
 
 
 def _issue_item_view(it: IssueItem) -> _ItemView:
@@ -223,7 +157,7 @@ def _issue_sections(items: tuple[IssueItem, ...]) -> list[_Section]:
     for it in items:
         if it.score < 3:
             by_group.setdefault(_clean(it.group_label) or _OTHER, []).append(it)
-    # Same ordering as the digest: best score in the group, then size, then name.
+    # Groups: best score in the group first, then bigger groups, then name; "Other" last.
     order = sorted(by_group, key=lambda g: (
         g.lower() == _OTHER.lower(),
         -max(i.score for i in by_group[g]),
@@ -248,44 +182,6 @@ def _alert_view(a: SourceAlert) -> dict[str, str]:
     else:
         headline = f"{name} has gone quiet"
     return {"kind": a.kind, "headline": headline, "detail": detail}
-
-
-def _context(d: Digest) -> dict:
-    sections = _sections(d)
-    shown = sum(len(s.items) for s in sections)
-    skipped = len(d.items) - len(_visible_items(d))
-    return {
-        "day_label": _day_label(d.run_date),
-        "year": d.run_date.year,
-        "title": subject(d),
-        "sections": sections,
-        "shown": shown,
-        "skipped": skipped,
-        "alerts": [_alert_view(a) for a in d.alerts],
-        "sources_checked": d.sources_checked,
-        "enriched": d.enriched,
-        "scored": _is_scored(d),
-    }
-
-
-# ---------------------------------------------------------------- public API
-
-def subject(d: Digest) -> str:
-    shown = len(_visible_items(d))
-    count = f"{shown} new" if shown else "nothing new"
-    s = f"SAS digest · {_day_label(d.run_date)} · {count}"
-    n = len(d.alerts)
-    if n:
-        s += f" · ⚠ {n} source issue{'s' if n != 1 else ''}"
-    return s
-
-
-def render(d: Digest) -> tuple[str, str]:
-    """Return (html, text) for the digest."""
-    ctx = _context(d)
-    html = _env.get_template("digest.html.j2").render(**ctx)
-    text = _env.get_template("digest.txt.j2").render(**ctx)
-    return html, text
 
 
 # ---------------------------------------------------------------- subscriber issues

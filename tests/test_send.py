@@ -7,7 +7,7 @@ from email import policy
 
 import pytest
 
-from digest.send import SendConfigError, SendError, SmtpSender, admin_email_from_env, recipients_from_env
+from digest.send import SendConfigError, SendError, SmtpSender, admin_email_from_env
 
 PASSWORD = "s3cret-Pa55word!"
 USER = "digest@example.com"
@@ -150,7 +150,6 @@ ENV = {
     "SMTP_PORT": "587",
     "EMAIL_USERNAME": USER,
     "EMAIL_PASSWORD": PASSWORD,
-    "EMAIL_RECIPIENTS": "a@example.com",
 }
 
 
@@ -173,19 +172,6 @@ def test_from_env_bad_port_does_not_echo_value(port):
     with pytest.raises(SendConfigError, match="SMTP_PORT") as ei:
         SmtpSender.from_env({**ENV, "SMTP_PORT": port})
     assert port not in str(ei.value)
-
-
-def test_recipients_from_env():
-    assert recipients_from_env({"EMAIL_RECIPIENTS": " a@example.com, b@example.org ,,A@example.com"}) == [
-        "a@example.com", "b@example.org"]
-    with pytest.raises(SendConfigError, match="^EMAIL_RECIPIENTS is not set"):
-        recipients_from_env({})
-    with pytest.raises(SendConfigError, match="EMAIL_RECIPIENTS has no addresses"):
-        recipients_from_env({"EMAIL_RECIPIENTS": " , "})
-    bad = "a@example.com\nBcc: evil@example.com"
-    with pytest.raises(SendConfigError, match="invalid email address") as ei:
-        recipients_from_env({"EMAIL_RECIPIENTS": bad})
-    assert "evil" not in str(ei.value)
 
 
 def test_default_factory_is_resolved_at_send_time():
