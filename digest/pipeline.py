@@ -1,55 +1,82 @@
-"""One digest run: fetch every source, store new items, score the backlog with Claude (one
-shared call for every reader, see digest.enrich), compose, deliver (per mode), log.
+"""One digest run: collect once, then deliver per subscriber.
 
-Shared scoring is independent of deliveries: every item first seen within SCORING_HORIZON that
-has no shared enrichment for the current taxonomy version (topics.yaml) is sent, in every mode,
-and the results are cached in the DB (a dry run against a live DB caches them too).
+1. Collect (every mode): fetch every source, store new items, keep source health (failed /
+   degraded / silent alerts), then score the backlog with Claude in one shared call for every
+   subscriber (see digest.enrich): every item first seen within SCORING_HORIZON that has no
+   shared enrichment for the current taxonomy version (topics.yaml) is sent, and the results
+   are cached in the DB (a dry run against a live DB caches them too). If scoring left items
+   unscored, one "enrichment" alert goes to the admin.
+2. Deliver (send and dry-run, on a send day, when subscribers are given and ``deliver`` is
+   True): every due subscriber gets their own issue, see digest.deliver.
+3. Preview (``mode='preview'``): one subscriber's issue, as if due now, to ADMIN_EMAIL only.
+4. Admin email (send mode; a dry run writes ``admin.html|.txt`` instead): source alerts,
+   subscriber-record problems, failed sends. Always sent for failed or deferred sends and when
+   the subscribers could not be read; for alerts and problems at most once per local day.
 
 Modes:
-  * ``dry-run``: files only. Items are marked delivered only in a ``dry-run`` DB
-    (``Store.db_kind``); a dry run against a live DB marks nothing.
-  * ``preview``: emails the digest with a "[Preview] " subject; marks nothing.
-  * ``send``: emails the digest, then records the send and marks items delivered in one
-    transaction. If the send fails the run is "failed" and nothing is marked.
+  * ``dry-run``: files only, under ``out/<local date>-r<run id>/``. Issues and deliveries are
+    recorded (status 'dry-run') only in a ``dry-run`` DB (``Store.db_kind``); a dry run
+    against a live DB records nothing.
+  * ``preview``: emails one "[Preview] " issue to the admin; records only that send.
+  * ``send``: emails each due subscriber, then records the issue, the send and the deliveries
+    in one transaction. A failed send records nothing for that subscriber, so a later run of
+    the same period retries.
+
+Run status: ``failed`` when collecting raised, every source failed, the subscribers could not
+be read on a delivering send run, the preview failed, or subscribers were due and every send
+failed (also when failures happened and the admin email reporting them failed). ``partial``
+when a source failed, scoring left items unscored, an issue failed or was deferred, the admin
+email failed, or some subscriber records had problems. Else ``ok``.
+
+Email addresses never reach the DB, run stats, the run log, out/ files or log messages:
+subscribers are named by profile_id.
 """
 from __future__ import annotations
 
 import json
 import logging
 import time
+from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from digest import enrich as enrich_mod
-from digest.compose import render, subject as make_subject
-from digest.models import Digest, DigestItem, SourceAlert
-from digest.sources.base import RawItem, SourceConfig, fallback_unavailable_message, run_fetcher
+from digest import schedule
+from digest.deliver import (
+    PREVIEW_PREFIX,
+    IssueReport,
+    Mailer,
+    deliver_all,
+    find_subscriber,
+    log_crash,
+    open_session,
+    preview_issue,
+    send_admin,
+)
+from digest.models import AdminReport, SourceAlert
+from digest.sources.base import SourceConfig, fallback_unavailable_message, run_fetcher
 from digest.send import Sender
-from digest.store import RUN_MODES, ClaudeCall, SendRecord, SharedEnrichment, Store
+from digest.store import RUN_MODES, ClaudeCall, SharedEnrichment, Store
+from digest.subscribers import LoadResult
 from digest.topics import OTHER_GROUP, Taxonomy
 from digest.usage import allocate, whole_call
 from scrapers import save_debug
 
 logger = logging.getLogger(__name__)
 
+__all__ = ["DEFAULT_LOG_PATH", "PREVIEW_PREFIX", "SCORING_HORIZON", "EnrichOptions", "RunReport", "run_digest"]
+
 DEFAULT_LOG_PATH = Path("logs/runs.jsonl")
 ERROR_DETAIL_MAX = 200
-# Undelivered items older than this (by first_seen_at) are never shown, so a long outage
-# can't turn the next digest into a flood.
-DELIVERY_MAX_AGE = timedelta(days=7)
-# Shared scoring covers every item first seen this far back, delivered or not: it matches the
-# longest subscriber window (monthly), used from the next milestone (M7.2).
+# Shared scoring covers every item first seen this far back, delivered or not: the longest
+# subscriber window (monthly, schedule.RULES).
 SCORING_HORIZON = timedelta(days=45)
-# The digest shows at most this many items (score >= 1, best first). Items that don't fit
-# are marked delivered (shown = 0) and never carried over to the next day.
-MAX_SHOWN = 10
 ENRICHMENT_ALERT_ID = "claude"
 ENRICHMENT_ALERT_NAME = "Claude summaries"
-PREVIEW_PREFIX = "[Preview] "
+DELIVERY_COUNTS = ("subscribers", "due", "sent", "empty", "failed", "waiting", "deferred")
 
 
 @dataclass
@@ -69,16 +96,15 @@ class EnrichOptions:
 class RunReport:
     run_id: int
     status: str  # ok | partial | failed
-    subject: str
-    html_path: Path
-    text_path: Path
-    items_new: int  # items in this digest (not yet delivered to the profile)
+    mode: str
     alerts: list[SourceAlert]
     stats: dict = field(default_factory=dict)
-    error: str | None = None  # set when composing / writing / sending the digest failed
-    mode: str = "dry-run"
-    send: dict | None = None  # what went out (preview/send modes), see stats["send"]
-    marked_delivered: int = 0  # deliveries recorded by this run
+    error: str | None = None  # why the run failed (collecting, subscribers, preview), if it did
+    issues: list[IssueReport] = field(default_factory=list)  # one per due subscriber
+    admin: dict | None = None  # the admin email (see digest.deliver.send_admin), None = nothing to report
+    preview: IssueReport | None = None  # preview mode
+    out_dir: Path | None = None  # out/<local date>-r<run id>/ (exists only if something was written)
+    items_inserted: int = 0  # items stored for the first time by this run
 
 
 def _truncate(text: str | None, limit: int = ERROR_DETAIL_MAX) -> str:
@@ -98,88 +124,6 @@ def _since_for(source: SourceConfig, last_ok: datetime | None, now: datetime) ->
     """
     lookback_start = now - timedelta(days=source.lookback_days)
     return min(last_ok if last_ok is not None else lookback_start, lookback_start) - timedelta(days=1)
-
-
-def _newest_first_key(it: RawItem) -> tuple:
-    return (it.published_at is None, -(it.published_at.timestamp() if it.published_at else 0.0))
-
-
-@dataclass(frozen=True)
-class _Scored:
-    """What the digest shows for one scored item (see _profile_view)."""
-
-    score: int  # 0..3; 0 = hidden (but considered, so marked delivered)
-    topic: str  # the section it is grouped under: a group label
-    description: str
-    reason: str
-
-
-@dataclass
-class _Selection:
-    items: list[DigestItem]  # what goes into the Digest (shown items + score-0 items, hidden by compose)
-    shown: list[str]  # urls shown in the digest
-    deliver: list[str]  # urls to mark delivered (scored: shown, score 0, beyond the cap)
-    n_scored_zero: int
-    n_beyond_cap: int
-    n_unenriched: int
-    n_unenriched_shown: int
-
-
-def _select(
-    pending: list[RawItem],
-    scored: dict[str, _Scored],
-    names: dict[str, str],
-    cap: int = MAX_SHOWN,
-) -> _Selection:
-    """Pick what the digest shows: scored items (score >= 1) best first, ties newest first,
-    then unenriched items newest first, at most ``cap`` in total. Score-0 items are passed
-    along (compose hides them and counts them as skipped)."""
-
-    def digest_item(it: RawItem) -> DigestItem:
-        sc = scored.get(it.url)
-        return DigestItem(
-            title=it.title,
-            url=it.url,
-            source_id=it.source_id,
-            source_name=names.get(it.source_id, it.source_id),
-            published_at=it.published_at,
-            author=it.author,
-            topic=sc.topic if sc else None,
-            score=sc.score if sc else None,
-            reason=sc.reason if sc else None,
-            description=sc.description if sc else None,
-        )
-
-    done = [it for it in pending if it.url in scored]
-    done_urls = {it.url for it in done}
-    todo = sorted((it for it in pending if it.url not in done_urls), key=_newest_first_key)
-    zero = [it for it in done if scored[it.url].score == 0]
-    positive = sorted(
-        (it for it in done if scored[it.url].score > 0),
-        key=lambda it: (-scored[it.url].score, *_newest_first_key(it)),
-    )
-    shown_scored = positive[:cap]
-    beyond = positive[cap:]
-    shown_todo = todo[: max(0, cap - len(shown_scored))]
-    shown = shown_scored + shown_todo
-    return _Selection(
-        items=[digest_item(it) for it in shown + zero],
-        shown=[it.url for it in shown],
-        deliver=[it.url for it in shown_scored + zero + beyond],
-        n_scored_zero=len(zero),
-        n_beyond_cap=len(beyond),
-        n_unenriched=len(todo),
-        n_unenriched_shown=len(shown_todo),
-    )
-
-
-def _group_label(taxonomy: Taxonomy, group_id: str, fallback: str | None = None) -> str:
-    """The label of ``group_id``; a group the taxonomy does not know counts as OTHER_GROUP
-    (or, with ``fallback``, keeps that stored label)."""
-    try:
-        return taxonomy.group(group_id).label
-    except KeyError:
-        return fallback or taxonomy.group(OTHER_GROUP).label
 
 
 def _shared_rows(
@@ -216,23 +160,20 @@ def _score_backlog(
 
     Returns (this run's results by url, the enrichment stats, the Claude call records). Never
     raises for Claude problems; a store error while saving is logged and the results are still
-    used for this digest.
+    used for this run's issues.
     """
     taxonomy = opts.taxonomy
     todo = store.items_needing_enrichment(now - SCORING_HORIZON, taxonomy.version)
-    # Keys of stats["enrichment"] (runs.jsonl). Changed meaning in M7.1 (shared scoring):
+    # Keys of stats["enrichment"] (runs.jsonl), all about the shared call:
     #   n_pending: items needing the shared call (first seen within SCORING_HORIZON, delivered
-    #              or not); was "undelivered items of the profile".
-    #   n_cached:  items of this digest scored before this run (set by run_pipeline); was
-    #              "pending items that had enrichment and a score for the profile".
-    #   n_sent / n_enriched / calls / tokens / cost_usd / error: about the shared call, so
-    #              they can cover items that are not in this profile's digest.
+    #              or not); n_sent / n_enriched / calls / tokens / cost_usd / error: the call.
+    #   (M7.1's per-profile n_cached / n_shown / n_scored_zero / ... are gone: per-subscriber
+    #   outcomes are in stats["delivery"].)
     stats: dict = {
         "model": opts.model,
         "fallback_model": opts.fallback_model,
         "taxonomy_version": taxonomy.version,
         "n_pending": len(todo),
-        "n_cached": 0,
         "n_sent": 0,
         "n_enriched": 0,
         "calls": [],
@@ -274,27 +215,32 @@ def _score_backlog(
     try:
         store.save_shared_enrichment(rows.values())
     except Exception as e:  # noqa: BLE001
-        logger.exception("saving the shared enrichment failed; using it for this digest only")
+        logger.exception("saving the shared enrichment failed; using it for this run only")
         stats["save_error"] = _truncate(f"{type(e).__name__}: {e}")
     return rows, stats, result.calls
 
 
-# temporary: replaced by per-subscriber selection in M7.2. Until then the one profile sees
-# every scored item, ranked by its best sub-topic score, under that sub-topic's group.
-def _profile_view(e: SharedEnrichment, taxonomy: Taxonomy) -> _Scored:
-    """The digest's view of one item's shared enrichment: score = its best sub-topic score
-    (0 if none), topic = the label of that sub-topic's group. On a tie between sub-topics of
-    different groups, Claude's primary group wins if it is one of them, else the first in
-    taxonomy order. Sub-topic ids the taxonomy no longer knows are ignored."""
-    order = {t: n for n, t in enumerate(taxonomy.topic_ids)}
-    scores = {t: s for t, s in e.scores.items() if t in order}
-    if not scores:
-        return _Scored(0, _group_label(taxonomy, e.group_id, e.group_label), e.description, e.reason)
-    best = max(scores.values())
-    tied = sorted((t for t, s in scores.items() if s == best), key=order.__getitem__)
-    tied_groups = [taxonomy.group_of(t).id for t in tied]
-    group_id = e.group_id if e.group_id in tied_groups else tied_groups[0]
-    return _Scored(best, taxonomy.group(group_id).label, e.description, e.reason)
+def _n_unscored(enrich_stats: dict | None) -> int:
+    """Items the shared call should have scored but did not (0 without --no-enrich stats)."""
+    if enrich_stats is None:
+        return 0
+    return max(0, enrich_stats["n_pending"] - enrich_stats["n_enriched"])
+
+
+def _enrichment_alert(enrich_stats: dict) -> SourceAlert | None:
+    """The one admin alert about scoring: items left unscored (Claude failed, refused, or is not
+    configured), else a reported error or a failed save; None when scoring went fine."""
+    n = _n_unscored(enrich_stats)
+    if n:
+        why = enrich_stats.get("error") or "no result from Claude"
+        detail = f"Summaries unavailable for {n} item{'s' if n != 1 else ''}: {why}"
+    elif enrich_stats.get("error"):
+        detail = f"Claude reported a problem: {enrich_stats['error']}"
+    elif enrich_stats.get("save_error"):
+        detail = f"Saving Claude's results failed (they are used for this run only): {enrich_stats['save_error']}"
+    else:
+        return None
+    return SourceAlert(ENRICHMENT_ALERT_ID, ENRICHMENT_ALERT_NAME, "enrichment", _truncate(detail))
 
 
 def _enrich_calls(records: list[enrich_mod.CallRecord]) -> list[ClaudeCall]:
@@ -375,56 +321,30 @@ def _write_log_line(path: Path, record: dict) -> None:
         f.write(json.dumps(record, sort_keys=True, ensure_ascii=False) + "\n")
 
 
-def run_pipeline(
+# ---------------------------------------------------------------- collect
+
+
+@dataclass
+class _Collected:
+    """What fetching produced (filled in as it goes, so a crash keeps what was done)."""
+
+    alerts: list[SourceAlert] = field(default_factory=list)
+    source_stats: dict[str, dict] = field(default_factory=dict)
+    fetch_calls: dict[str, list[dict]] = field(default_factory=dict)  # Claude calls made by fetchers
+    n_failed: int = 0
+    n_inserted: int = 0
+
+
+def _fetch_sources(
+    col: _Collected,
     sources: list[SourceConfig],
     store: Store,
+    run_id: int,
     now: datetime,
-    out_dir: str | Path,
-    *,
-    profile_id: str,
-    tz: str = "Asia/Jerusalem",
-    mode: str = "dry-run",
-    sender: Sender | None = None,
-    recipients: Sequence[str] = (),
-    log_path: str | Path | None = DEFAULT_LOG_PATH,
-    source_names: dict[str, str] | None = None,
-    enrichment: EnrichOptions | None = None,
-) -> RunReport:
-    """Run the whole pipeline once. ``now`` must be tz-aware (UTC).
-
-    The digest is built from every item not yet delivered to ``profile_id`` (first seen in
-    the last DELIVERY_MAX_AGE), not just the items inserted by this run, so items stored by
-    a run that crashed later are shown next time. ``source_names`` maps source ids to display
-    names for items of sources not in ``sources`` (e.g. with ``--only``).
-
-    With ``enrichment=None`` (``--no-enrich``) nothing is scored, and every pending item is
-    shown, grouped by source, and marked delivered. Otherwise the backlog is scored first
-    (shared, see _score_backlog), then at most MAX_SHOWN pending items are shown, ranked on
-    their shared scores (see _profile_view), and items Claude could not score stay
-    undelivered so a later run scores them.
-
-    ``mode`` decides what happens once the files are written (see the module docstring);
-    ``preview`` and ``send`` need ``sender`` and ``recipients``.
-    """
-    if mode not in RUN_MODES:
-        raise ValueError(f"mode must be one of {sorted(RUN_MODES)}, got {mode!r}")
-    if mode != "dry-run" and (sender is None or not recipients):
-        raise ValueError(f"mode {mode!r} needs a sender and at least one recipient")
-    dry_run = mode == "dry-run"
-    out_dir = Path(out_dir)
-    t_start = time.monotonic()
-    run_id = store.start_run(now, dry_run=dry_run, mode=mode)
-    names = {**(source_names or {}), **{s.id: s.name for s in sources}}
-
-    def _elapsed_now() -> datetime:
-        return now + timedelta(seconds=time.monotonic() - t_start)
-
-    alerts: list[SourceAlert] = []
-    source_stats: dict[str, dict] = {}
-    fetch_calls: dict[str, list[dict]] = {}  # Claude calls made by fetchers, per source
-    n_failed = 0
-    n_inserted = 0
-
+    dry_run: bool,
+    elapsed_now: Callable[[], datetime],
+) -> None:
+    """Fetch every source, store new items, and add failed / degraded / silent alerts to ``col``."""
     for source in sources:
         # A dry-run DB only has dry runs; on the real DB, dry runs must not move the window.
         try:
@@ -443,14 +363,14 @@ def run_pipeline(
             result.ok = False
             result.error = f"StoreError: {type(e).__name__}: {e}"
             new = []
-        n_inserted += len(new)
+        col.n_inserted += len(new)
         if result.calls:
-            fetch_calls[source.id] = list(result.calls)
+            col.fetch_calls[source.id] = list(result.calls)
             # Recorded right away (they were paid for even if the run fails later).
-            _record_claude_calls(store, run_id, _elapsed_now(),
-                                 lambda: _extract_calls(source.id, result.calls))
+            _record_claude_calls(store, run_id, elapsed_now(),
+                                 lambda sid=source.id, calls=result.calls: _extract_calls(sid, calls))
 
-        stat = source_stats[source.id] = {
+        stat = col.source_stats[source.id] = {
             "ok": result.ok,
             "error": result.error,
             "warnings": list(result.warnings),
@@ -468,13 +388,13 @@ def run_pipeline(
         )
 
         if not result.ok:
-            n_failed += 1
-            alerts.append(SourceAlert(source.id, source.name, "failed", _truncate(result.error)))
+            col.n_failed += 1
+            col.alerts.append(SourceAlert(source.id, source.name, "failed", _truncate(result.error)))
             continue
 
         degraded = list(result.warnings)
         if result.fallback_used:
-            # A working fallback is not news for the reader: log it in the run stats and alert
+            # A working fallback is not news for the admin: log it in the run stats and alert
             # only once the primary has failed on every run for fallback_alert_after_days days.
             stat["fallback_used"] = True
             stat["primary_error"] = _truncate(result.primary_error, 1000)
@@ -494,158 +414,230 @@ def run_pipeline(
 
         if degraded:
             logger.warning("source %s degraded: %s", source.id, "; ".join(degraded))
-            alerts.append(
+            col.alerts.append(
                 SourceAlert(source.id, source.name, "degraded", _truncate("; ".join(degraded)))
             )
 
         try:
             quiet = store.silent_days(source.id, now, include_dry_runs=dry_run)
             if quiet is not None and quiet >= source.silent_after_days:
-                alerts.append(SourceAlert(source.id, source.name, "silent", f"no new items for {quiet} days"))
+                col.alerts.append(SourceAlert(source.id, source.name, "silent", f"no new items for {quiet} days"))
         except Exception as e:  # noqa: BLE001
             logger.exception("store error computing health of source %s", source.id)
-            n_failed += 1
+            col.n_failed += 1
             stat["ok"] = False
             stat["error"] = f"StoreError: {type(e).__name__}: {e}"
-            alerts.append(SourceAlert(source.id, source.name, "failed", _truncate(stat["error"])))
+            col.alerts.append(SourceAlert(source.id, source.name, "failed", _truncate(stat["error"])))
 
-    local_now = now.astimezone(ZoneInfo(tz))
-    stem = f"digest-{local_now.date().isoformat()}-r{run_id}"
-    html_path = out_dir / f"{stem}.html"
-    text_path = out_dir / f"{stem}.txt"
-    subject = f"SAS digest · run {run_id} failed"
-    n_shown = 0
+
+# ---------------------------------------------------------------- one run
+
+
+def _delivery_counts(loaded: LoadResult | None, issues: list[IssueReport], mode: str) -> dict[str, int]:
+    counts = {k: 0 for k in DELIVERY_COUNTS}
+    counts["subscribers"] = len(loaded.subscribers) if loaded is not None else 0
+    counts["due"] = len(issues)
+    if mode == "dry-run":
+        counts["dry_run"] = 0
+    for r in issues:
+        key = "dry_run" if r.status == "dry-run" else r.status
+        counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def run_digest(
+    sources: list[SourceConfig],
+    store: Store,
+    now: datetime,
+    out_dir: str | Path,
+    *,
+    mode: str = "dry-run",
+    enrichment: EnrichOptions | None = None,
+    taxonomy: Taxonomy | None = None,
+    subscribers: LoadResult | None = None,
+    deliver: bool = True,
+    sender: Sender | None = None,
+    admin_email: str | None = None,
+    preview_as: str | None = None,
+    log_path: str | Path | None = DEFAULT_LOG_PATH,
+    source_names: dict[str, str] | None = None,
+    sleep: Callable[[float], Any] = time.sleep,
+    deadline: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> RunReport:
+    """Run once: collect, then deliver / preview, then the admin email (module docstring).
+
+    ``now`` must be tz-aware (UTC); the local date (Asia/Jerusalem) is taken from it once.
+    ``enrichment=None`` (--no-enrich) skips scoring and is only allowed in dry-run mode.
+    ``taxonomy`` defaults to ``enrichment.taxonomy`` and is needed whenever ``subscribers`` is
+    given. ``subscribers`` (already loaded, see digest.subscribers) is None when there are none
+    to deliver to (collect only); ``deliver=False`` also collects only (the --if-due gate).
+    send and preview need ``sender`` and ``admin_email``; preview needs ``preview_as`` (a
+    profile_id, uid or email). ``sleep`` throttles messages; no message is started once
+    ``clock()`` reaches ``deadline``. ``source_names`` maps source ids to display names for
+    items of sources not in ``sources`` (e.g. with ``--only``).
+    """
+    if mode not in RUN_MODES:
+        raise ValueError(f"mode must be one of {sorted(RUN_MODES)}, got {mode!r}")
+    if enrichment is None and mode != "dry-run":
+        raise ValueError("enrichment=None (--no-enrich) is only allowed in dry-run mode")
+    if mode in ("send", "preview") and (sender is None or not admin_email):
+        raise ValueError(f"mode {mode!r} needs a sender and admin_email")
+    if mode == "preview" and (subscribers is None or not preview_as):
+        raise ValueError("preview needs subscribers and preview_as")
+    taxonomy = taxonomy or (enrichment.taxonomy if enrichment is not None else None)
+    if subscribers is not None and taxonomy is None:
+        raise ValueError("delivering to subscribers needs the taxonomy")
+
+    dry_run = mode == "dry-run"
+    out_dir = Path(out_dir)
+    t_start = time.monotonic()
+    run_id = store.start_run(now, dry_run=dry_run, mode=mode)
+    names = {**(source_names or {}), **{s.id: s.name for s in sources}}
+    local_today = schedule.local_date(now)
+    issue_dir = out_dir / f"{local_today.isoformat()}-r{run_id}"
+    send_day = schedule.is_send_day(local_today)
+
+    def _elapsed_now() -> datetime:
+        return now + timedelta(seconds=time.monotonic() - t_start)
+
+    # 1. collect
+    col = _Collected()
     enrich_stats: dict | None = None
-    error: str | None = None
-    html = text = ""
-    deliver: list[str] = []
-    shown_urls: list[str] | None = None
+    fresh: dict[str, SharedEnrichment] = {}
+    collect_error: str | None = None
     try:
-        pending = store.undelivered_items(profile_id, now - DELIVERY_MAX_AGE)
-        # Only the fields of DigestItem reach the digest. RawItem.snippet is untrusted and
-        # goes only to the Claude call (JSON-encoded, see digest.enrich).
-        if enrichment is None:
-            sel = _select(pending, {}, names, cap=len(pending))
-            deliver, shown_urls = [it.url for it in pending], None
-            enriched = False
-        else:
-            taxonomy = enrichment.taxonomy
+        _fetch_sources(col, sources, store, run_id, now, dry_run, _elapsed_now)
+        if enrichment is not None:
             fresh, enrich_stats, enrich_calls = _score_backlog(enrichment, store, names, now)
-            if enrich_calls:  # recorded before composing/sending, which may still fail
+            if enrich_calls:  # recorded before delivering, which may still fail
                 _record_claude_calls(store, run_id, _elapsed_now(), lambda: _enrich_calls(enrich_calls))
-            # temporary: replaced by per-subscriber selection in M7.2. The profile's digest is
-            # its undelivered items, ranked on the stored shared scores (plus this run's, in
-            # case saving them failed).
-            urls = [it.url for it in pending]
-            shared = store.get_shared(urls, min_taxonomy_version=taxonomy.version)
-            enrich_stats["n_cached"] = sum(1 for u in urls if u in shared and u not in fresh)
-            shared.update((u, fresh[u]) for u in urls if u in fresh)
-            sel = _select(pending, {u: _profile_view(e, taxonomy) for u, e in shared.items()}, names)
-            deliver, shown_urls = sel.deliver, sel.shown
-            # About this digest's items only: the shared call can also fail for items that are
-            # not in it (already delivered, or too old for it); stats["enrichment"]["error"] says so.
-            enriched = sel.n_unenriched == 0
-            enrich_stats.update(
-                n_shown=len(sel.shown),
-                n_scored_zero=sel.n_scored_zero,
-                n_beyond_cap=sel.n_beyond_cap,
-                n_unenriched=sel.n_unenriched,
-                n_unenriched_shown=sel.n_unenriched_shown,
-            )
-            if sel.n_unenriched:
-                why = enrich_stats["error"] or "no result from Claude"
-                alerts.append(SourceAlert(
-                    ENRICHMENT_ALERT_ID, ENRICHMENT_ALERT_NAME, "enrichment",
-                    _truncate(f"Summaries unavailable for {sel.n_unenriched} "
-                              f"item{'s' if sel.n_unenriched != 1 else ''}: {why}"),
-                ))
-        n_shown = len(sel.shown)
-        digest = Digest(
-            run_date=local_now.date(),
-            items=sel.items,
-            alerts=alerts,
-            sources_checked=len(sources),
-            enriched=enriched,
-        )
-        subject = make_subject(digest)
-        html, text = render(digest)
-
-        out_dir.mkdir(parents=True, exist_ok=True)
-        html_path.write_text(html, encoding="utf-8")
-        text_path.write_text(text, encoding="utf-8")
+            alert = _enrichment_alert(enrich_stats)
+            if alert is not None:
+                col.alerts.append(alert)
     except Exception as e:  # noqa: BLE001
-        logger.exception("building the digest failed; items stay undelivered for the next run")
-        error = f"{type(e).__name__}: {e}"
-        n_shown = 0
+        logger.exception("collecting failed; nothing is delivered this run")
+        collect_error = f"collecting failed: {type(e).__name__}: {e}"
+    alerts = col.alerts
 
-    send_info: dict | None = None
-    n_marked = 0
-    if error is None:
-        # Items count as delivered only once the digest exists and, for real runs, only
-        # after the email went out. A failure here leaves them for the next run.
-        try:
-            if mode == "dry-run":
-                if store.db_kind == "dry-run":
-                    n_marked = store.mark_delivered(profile_id, run_id, deliver, _elapsed_now(),
-                                                    shown_urls=shown_urls)
+    loaded = subscribers
+    problems = tuple(loaded.problems) if loaded is not None else ()
+    sub_error = loaded.error if loaded is not None else None
+    delivering = deliver and loaded is not None and mode in ("send", "dry-run") and send_day
+    issues: list[IssueReport] = []
+    preview: IssueReport | None = None
+    admin: dict | None = None
+    errors: list[str] = [collect_error] if collect_error else []
+    deliver_crashed = admin_must_fail = False
+
+    if delivering and sub_error:
+        logger.error("could not read the subscribers: %s", sub_error)
+        if mode == "send":
+            errors.append(f"could not read the subscribers: {sub_error}")
+    elif loaded is not None and mode != "preview" and not delivering:
+        logger.info("collect only: %s", "not a send day" if not send_day else "delivery not requested")
+
+    if collect_error is None:
+        with ExitStack() as stack:
+            mailer = None
+            if mode in ("send", "preview"):
+                mailer = Mailer(stack.enter_context(open_session(sender)), sleep=sleep,
+                                deadline=deadline, clock=clock)
+
+            # 2. deliver
+            if delivering and not sub_error:
+                try:
+                    issues = deliver_all(
+                        store, loaded.subscribers, taxonomy, run_id=run_id, mode=mode, now=now,
+                        local_today=local_today, issue_dir=issue_dir, names=names, mailer=mailer,
+                        admin_email=admin_email, fresh=fresh, when=_elapsed_now,
+                    )
+                except Exception as e:  # noqa: BLE001
+                    deliver_crashed = True
+                    addresses = [admin_email, *(s.email for s in loaded.subscribers)]
+                    errors.append(f"delivery failed: {log_crash('delivery failed', e, addresses)}")
+
+            # 3. preview
+            if mode == "preview":
+                target = find_subscriber(loaded.subscribers, preview_as) if not sub_error else None
+                if sub_error:
+                    errors.append(f"could not read the subscribers: {sub_error}")
+                elif target is None:
+                    errors.append("no subscriber matches the preview target (--as: profile_id, uid or email)")
                 else:
-                    logger.info("dry run against a live database: no items are marked delivered")
-            else:
-                mail_subject = (PREVIEW_PREFIX + subject) if mode == "preview" else subject
-                try:
-                    message_id = sender.send(mail_subject, html, text, list(recipients))
-                except Exception as e:  # noqa: BLE001
-                    # SmtpSender errors are already scrubbed of the password.
-                    raise RuntimeError(f"sending failed: {type(e).__name__}: {e}") from None
-                sent_at = _elapsed_now()
-                send_info = {
-                    "kind": mode,
-                    "message_id": message_id,
-                    "recipients": len(recipients),
-                    "sent_at": sent_at.isoformat(),
-                    "subject": mail_subject,
-                }
-                record = SendRecord(run_id, profile_id, mode, sent_at, message_id, len(recipients), mail_subject)
-                try:
-                    if mode == "send":
-                        n_marked = store.record_send_and_deliver(record, deliver, sent_at, shown_urls=shown_urls)
+                    try:
+                        preview = preview_issue(
+                            store, target, taxonomy, run_id=run_id, now=now, local_today=local_today,
+                            issue_dir=issue_dir, names=names, mailer=mailer, admin_email=admin_email,
+                            fresh=fresh, when=_elapsed_now,
+                        )
+                    except Exception as e:  # noqa: BLE001
+                        err = log_crash("building the preview failed", e, [admin_email, target.email])
+                        errors.append(f"preview failed: {err}")
                     else:
-                        store.record_send(record)
-                except Exception as e:  # noqa: BLE001
-                    raise RuntimeError(
-                        f"email {message_id} was sent but recording it failed: {type(e).__name__}: {e}"
-                    ) from e
-                logger.info("%s sent to %d recipient(s): %s", mode, len(recipients), message_id)
-        except Exception as e:  # noqa: BLE001
-            logger.error("delivering the digest failed; items stay undelivered: %s", e)
-            error = str(e)
+                        if preview.status == "failed":
+                            errors.append(preview.error or "preview failed")
 
-    if error is not None or (sources and n_failed == len(sources)):
+            # 4. admin email
+            counts = _delivery_counts(loaded, issues, mode)
+            failed = tuple((r.profile_id, r.error or "failed") for r in issues if r.status == "failed")
+            must = bool(failed or sub_error or counts["deferred"] or deliver_crashed)
+            if mode in ("send", "dry-run") and (must or alerts or problems):
+                report = AdminReport(
+                    run_date=local_today, run_id=run_id, alerts=tuple(alerts), problems=problems,
+                    failed=failed, subscribers_error=sub_error,
+                    counts={("dry-run" if k == "dry_run" else k): v for k, v in counts.items()},
+                )
+                admin = send_admin(store, report, mode=mode, issue_dir=issue_dir, must=must, mailer=mailer,
+                                   admin_email=admin_email, when=_elapsed_now)
+                admin_must_fail = must and admin["status"] == "failed"
+    counts = _delivery_counts(loaded, issues, mode)
+    admin_failed = admin is not None and (admin["status"] == "failed" or bool(admin["error"]))
+
+    n_ok = counts["sent"] + counts.get("dry_run", 0)
+    if (
+        errors
+        or (sources and col.n_failed == len(sources))
+        or (counts["due"] and n_ok == 0 and counts["failed"])
+        or admin_must_fail
+    ):
         status = "failed"
-    elif n_failed or (enrich_stats is not None and enrich_stats.get("n_unenriched")):
-        status = "partial"  # a source failed, or some items could not be enriched
+    elif (col.n_failed or _n_unscored(enrich_stats) or counts["failed"] or counts["deferred"]
+          or admin_failed or problems or sub_error):
+        status = "partial"
     else:
         status = "ok"
+    error = "; ".join(errors) if errors else None
 
     elapsed = time.monotonic() - t_start
-    stats = {
-        "sources": source_stats,
-        "items_new": n_shown,
-        "items_inserted": n_inserted,
+    delivery = {
+        "send_day": send_day,
+        "delivered": bool(delivering and not sub_error and collect_error is None),
+        **counts,
+        "problems": len(problems),
+        "subscribers_error": sub_error,
+        "issues": [r.as_stats() for r in issues],
+    }
+    stats: dict[str, Any] = {
+        "sources": col.source_stats,
+        "items_inserted": col.n_inserted,
         "alerts": [{"source_id": a.source_id, "kind": a.kind, "detail": a.detail} for a in alerts],
         "duration_s": round(elapsed, 3),
         "mode": mode,
-        "send": send_info,
-        "marked_delivered": n_marked,
+        "delivery": delivery,
     }
+    if preview is not None:
+        stats["preview"] = preview.as_stats()
+    if admin is not None:
+        stats["admin"] = {k: admin[k] for k in ("status", "subject", "message_id", "error", "reason")}
     if enrich_stats is not None:
         stats["enrichment"] = enrich_stats
-    extraction = _extraction_stats(fetch_calls)
+    extraction = _extraction_stats(col.fetch_calls)
     if extraction is not None:
         stats["extraction"] = extraction
     # Run totals over every Claude call: enrichment plus fetch-time extraction.
     all_calls = (enrich_stats["calls"] if enrich_stats else []) + [
-        c for calls in fetch_calls.values() for c in calls
+        c for calls in col.fetch_calls.values() for c in calls
     ]
     total_tokens, total_cost = _call_totals(all_calls)
     stats["claude_total"] = {
@@ -670,12 +662,10 @@ def run_pipeline(
                 "status": status,
                 "dry_run": dry_run,
                 "mode": mode,
-                "send": send_info,
-                "profile_id": profile_id,
-                "subject": subject,
+                "delivery": delivery,
+                "admin": stats.get("admin"),
                 "stats": stats,
-                "html_path": str(html_path) if error is None else None,
-                "text_path": str(text_path) if error is None else None,
+                "out_dir": str(issue_dir) if issue_dir.is_dir() else None,
                 # totals over enrichment + extraction; the split is in stats["claude_total"]
                 "tokens": total_tokens,
                 "cost_usd": total_cost,
@@ -688,20 +678,22 @@ def run_pipeline(
         )
 
     logger.info(
-        "run %d %s: %d item(s) in digest (%d newly stored), %d alert(s), %d/%d source(s) failed, %.1fs — %s",
-        run_id, status, n_shown, n_inserted, len(alerts), n_failed, len(sources), elapsed, subject,
+        "run %d %s: %d new item(s), %d alert(s), %d/%d source(s) failed; %d subscriber(s), %d due, "
+        "%d sent, %d empty, %d failed, %d waiting, %d deferred; %.1fs",
+        run_id, status, col.n_inserted, len(alerts), col.n_failed, len(sources), counts["subscribers"],
+        counts["due"], counts["sent"], counts["empty"], counts["failed"], counts["waiting"], counts["deferred"],
+        elapsed,
     )
     return RunReport(
         run_id=run_id,
         status=status,
-        subject=subject,
-        html_path=html_path,
-        text_path=text_path,
-        items_new=n_shown,
+        mode=mode,
         alerts=alerts,
         stats=stats,
         error=error,
-        mode=mode,
-        send=send_info,
-        marked_delivered=n_marked,
+        issues=issues,
+        admin=admin,
+        preview=preview,
+        out_dir=issue_dir,
+        items_inserted=col.n_inserted,
     )

@@ -74,11 +74,12 @@ def test_load_profile_id_rejects_bad(tmp_path, text):
         load_profile_id(tmp_path / "missing.yaml")
 
 
-def test_cli_bad_profile_exits_2(tmp_path, capsys):
-    p = tmp_path / "profile.yaml"
-    p.write_text("name: no id\n")
-    assert main(["run", "--dry-run", "--profile", str(p), "--db", str(tmp_path / "x.db")]) == 2
-    assert "'id'" in capsys.readouterr().err
+def test_cli_no_longer_reads_profile_yaml(tmp_path):
+    # M7.2: subscribers replace profile.yaml; --profile is gone (argparse exits 2)
+    with pytest.raises(SystemExit) as ei:
+        main(["run", "--dry-run", "--profile", str(tmp_path / "profile.yaml"), "--db", str(tmp_path / "x.db")])
+    assert ei.value.code == 2
+    assert not (tmp_path / "x.db").exists()
 
 
 # ---------------------------------------------------------------- full profile (milestone 3)

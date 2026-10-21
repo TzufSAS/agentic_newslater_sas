@@ -1176,3 +1176,336 @@ def test_v7_table_constraints(store):
     for row in ((u1, "mcp", 2), (u1, "viya", 0), (u1, "viya", 4), ("https://example.com/nope", "mcp", 1)):
         with pytest.raises(sqlite3.IntegrityError):
             q("INSERT INTO item_topic_scores VALUES (?, ?, ?)", row)
+
+
+# ---------------------------------------------------------------- issues: record_issue & friends
+
+from dataclasses import replace  # noqa: E402
+
+from digest.store import ISSUE_STATUSES, IssueRecord  # noqa: E402
+
+DECIDED = datetime(2026, 10, 25, 4, 10, tzinfo=UTC)
+
+
+def issue_rec(run: int, profile: str = "me", kind: str = "daily", period: str = "d:2026-10-25",
+              status: str = "sent", n_shown: int = 2, **kw) -> IssueRecord:
+    return IssueRecord(run_id=run, profile_id=profile, kind=kind, period_key=period, status=status,
+                       n_shown=n_shown, decided_at=DECIDED, **kw)
+
+
+def send_rec(run: int, profile: str = "me", **kw) -> SendRecord:
+    fields = dict(run_id=run, profile_id=profile, kind="send", sent_at=DECIDED, message_id="<m1>",
+                  recipients_count=1, subject="SAS digest")
+    return SendRecord(**(fields | kw))
+
+
+@pytest.fixture
+def seeded(store):
+    """A store with a real run holding items 1..4."""
+    run = store.start_run(T0, dry_run=False)
+    store.add_items(run, [item(n) for n in range(1, 5)], T0)
+    return store, run
+
+
+def urls(*ns: int) -> list[str]:
+    return [item(n).url for n in ns]
+
+
+def delivery_rows(s: Store, profile: str = "me") -> list[tuple]:
+    return [(r["item_url"], r["shown"], r["run_id"]) for r in s._conn.execute(
+        "SELECT item_url, shown, run_id FROM deliveries WHERE profile_id = ? ORDER BY item_url", (profile,))]
+
+
+def count(s: Store, table: str) -> int:
+    return s._conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+
+
+def test_issue_statuses():
+    assert ISSUE_STATUSES == {"sent", "empty", "dry-run"}
+
+
+def test_record_issue_sent(seeded):
+    s, run = seeded
+    new = s.record_issue(issue_rec(run), send=send_rec(run), deliver=urls(1, 2, 3), shown=urls(1, 2),
+                         delivered_at=DECIDED)
+    assert new == 3
+    (sent,) = s.sends("me")
+    assert sent.kind == "send" and sent.message_id == "<m1>"
+    send_id = s._conn.execute("SELECT id FROM sends").fetchone()[0]
+    (got,) = s.issues("me")
+    assert got == issue_rec(run, send_id=send_id)
+    assert got.decided_at == DECIDED and got.decided_at.tzinfo is not None
+    assert delivery_rows(s) == [(u, int(u in urls(1, 2)), run) for u in urls(1, 2, 3)]
+    assert s.last_sent_at("me") == DECIDED
+    assert [i.url for i in s.undelivered_items("me", T0)] == urls(4)
+
+
+def test_record_issue_empty_has_no_send_but_may_deliver_cut_items(seeded):
+    s, run = seeded
+    new = s.record_issue(issue_rec(run, status="empty", n_shown=0), send=None, deliver=urls(1, 2), shown=[],
+                         delivered_at=DECIDED)
+    assert new == 2
+    (got,) = s.issues()
+    assert got.status == "empty" and got.send_id is None and got.n_shown == 0
+    assert s.sends() == []
+    assert delivery_rows(s) == [(u, 0, run) for u in urls(1, 2)]
+    # no deliveries at all is fine too
+    assert s.record_issue(issue_rec(run, profile="you", status="empty", n_shown=0), send=None, deliver=[],
+                          shown=[], delivered_at=DECIDED) == 0
+    assert delivery_rows(s, "you") == []
+
+
+def test_record_issue_dry_run_status(seeded):
+    s, run = seeded
+    new = s.record_issue(issue_rec(run, kind="weekly", period="w:2026-10-25", status="dry-run"), send=None,
+                         deliver=iter(urls(1, 2)), shown=(u for u in urls(1)), delivered_at=DECIDED)
+    assert new == 2
+    (got,) = s.issues()
+    assert (got.kind, got.status, got.send_id, got.n_shown) == ("weekly", "dry-run", None, 2)
+    assert delivery_rows(s) == [(urls(1)[0], 1, run), (urls(2)[0], 0, run)]
+    assert s.sends() == []
+
+
+def test_record_issue_keeps_existing_deliveries_and_counts_only_new(seeded):
+    s, run = seeded
+    run0 = s.start_run(T0 - timedelta(days=1), dry_run=False)
+    assert s.mark_delivered("me", run0, urls(1, 2), T0, shown_urls=urls(1)) == 2
+    new = s.record_issue(issue_rec(run), send=send_rec(run), deliver=urls(1, 2, 3), shown=urls(2, 3),
+                         delivered_at=DECIDED)
+    assert new == 1
+    # items 1 and 2 keep their first delivery row (run, shown flag, time); only 3 is new
+    assert delivery_rows(s) == [(urls(1)[0], 1, run0), (urls(2)[0], 0, run0), (urls(3)[0], 1, run)]
+    assert s._conn.execute("SELECT delivered_at FROM deliveries WHERE item_url = ?", urls(1)).fetchone()[0] \
+        == T0.isoformat(timespec="microseconds")
+
+
+def test_record_issue_unique_period_rolls_back_send_and_deliveries(seeded):
+    s, run = seeded
+    s.record_issue(issue_rec(run), send=send_rec(run), deliver=urls(1), shown=urls(1), delivered_at=DECIDED)
+    before = (count(s, "sends"), count(s, "issues"), count(s, "deliveries"))
+    for kind, status, send in (("daily", "sent", send_rec(run, message_id="<m2>")),
+                               ("weekly", "empty", None),  # same period, another kind and status
+                               ("welcome", "dry-run", None)):
+        with pytest.raises(sqlite3.IntegrityError):
+            s.record_issue(issue_rec(run, kind=kind, status=status, n_shown=0 if status == "empty" else 1),
+                           send=send, deliver=urls(2, 3), shown=urls(2), delivered_at=DECIDED)
+        assert (count(s, "sends"), count(s, "issues"), count(s, "deliveries")) == before
+    assert [r.message_id for r in s.sends()] == ["<m1>"]
+    # another subscriber, or the next period, is fine
+    s.record_issue(issue_rec(run, profile="you"), send=send_rec(run, profile="you"), deliver=urls(2),
+                   shown=urls(2), delivered_at=DECIDED)
+    s.record_issue(issue_rec(run, period="d:2026-10-26"), send=send_rec(run), deliver=urls(3), shown=urls(3),
+                   delivered_at=DECIDED)
+    assert len(s.issues()) == 3
+
+
+def test_record_issue_rolls_back_everything_on_unknown_item_url(seeded):
+    s, run = seeded
+    with pytest.raises(sqlite3.IntegrityError):
+        s.record_issue(issue_rec(run), send=send_rec(run), deliver=[*urls(1, 2), "https://example.com/nope"],
+                       shown=urls(1), delivered_at=DECIDED)
+    assert (count(s, "sends"), count(s, "issues"), count(s, "deliveries")) == (0, 0, 0)
+    assert s.is_new_subscriber("me")
+    # the transaction was closed: a later record works
+    assert s.record_issue(issue_rec(run), send=send_rec(run), deliver=urls(1), shown=urls(1),
+                          delivered_at=DECIDED) == 1
+
+
+def test_record_issue_rolls_back_on_unknown_run(seeded):
+    s, run = seeded
+    with pytest.raises(sqlite3.IntegrityError):
+        s.record_issue(issue_rec(999), send=send_rec(999), deliver=urls(1), shown=urls(1), delivered_at=DECIDED)
+    assert (count(s, "sends"), count(s, "issues"), count(s, "deliveries")) == (0, 0, 0)
+
+
+@pytest.mark.parametrize("status, send, error", [
+    ("sent", None, "needs its send"),
+    ("empty", "send", "no email"),
+    ("dry-run", "send", "no email"),
+])
+def test_record_issue_send_required_iff_sent(seeded, status, send, error):
+    s, run = seeded
+    issue = issue_rec(run, status=status, n_shown=0 if status == "empty" else 1)
+    with pytest.raises(ValueError, match=error):
+        s.record_issue(issue, send=send_rec(run) if send else None, deliver=urls(1), shown=urls(1)[:0],
+                       delivered_at=DECIDED)
+    assert (count(s, "sends"), count(s, "issues"), count(s, "deliveries")) == (0, 0, 0)
+
+
+@pytest.mark.parametrize("send_kw, error", [
+    (dict(kind="preview"), "kind 'send'"),
+    (dict(kind="bogus"), "kind 'send'"),
+    (dict(profile_id="you"), "another profile"),
+    (dict(run_id=2), "another run"),
+])
+def test_record_issue_send_must_match_issue(seeded, send_kw, error):
+    s, run = seeded
+    s.start_run(T0, dry_run=False)  # run 2 exists, so only the mismatch is wrong
+    with pytest.raises(ValueError, match=error):
+        s.record_issue(issue_rec(run), send=send_rec(run, **send_kw), deliver=urls(1), shown=urls(1),
+                       delivered_at=DECIDED)
+    assert (count(s, "sends"), count(s, "issues"), count(s, "deliveries")) == (0, 0, 0)
+
+
+def test_record_issue_shown_must_be_subset_of_deliver(seeded):
+    s, run = seeded
+    with pytest.raises(ValueError, match="not in deliver"):
+        s.record_issue(issue_rec(run), send=send_rec(run), deliver=urls(1, 2), shown=urls(2, 3),
+                       delivered_at=DECIDED)
+    assert (count(s, "sends"), count(s, "issues"), count(s, "deliveries")) == (0, 0, 0)
+    # shown may repeat urls; deliver may too
+    assert s.record_issue(issue_rec(run), send=send_rec(run), deliver=urls(1, 1, 2), shown=urls(1, 1),
+                          delivered_at=DECIDED) == 2
+
+
+@pytest.mark.parametrize("bad", [
+    dict(kind="yearly"),
+    dict(status="bounced"),
+    dict(profile_id=""),
+    dict(period_key=""),
+    dict(n_shown=-1),
+    dict(n_shown=True),
+    dict(status="empty", n_shown=1),
+    dict(send_id=5),
+])
+def test_record_issue_validates_the_issue(seeded, bad):
+    s, run = seeded
+    issue = replace(issue_rec(run, status="dry-run"), **bad)
+    with pytest.raises(ValueError):
+        s.record_issue(issue, send=None, deliver=urls(1), shown=[], delivered_at=DECIDED)
+    assert (count(s, "sends"), count(s, "issues"), count(s, "deliveries")) == (0, 0, 0)
+
+
+def test_record_issue_rejects_naive_datetimes(seeded):
+    s, run = seeded
+    naive = datetime(2026, 10, 25, 4, 10)
+    for issue, send, delivered_at in (
+        (IssueRecord(run, "me", "daily", "d:2026-10-25", "sent", 1, naive), send_rec(run), DECIDED),
+        (issue_rec(run), send_rec(run, sent_at=naive), DECIDED),
+        (issue_rec(run), send_rec(run), naive),
+    ):
+        with pytest.raises(ValueError, match="timezone-aware"):
+            s.record_issue(issue, send=send, deliver=urls(1), shown=urls(1), delivered_at=delivered_at)
+    assert (count(s, "sends"), count(s, "issues"), count(s, "deliveries")) == (0, 0, 0)
+
+
+def test_issue_for_period(seeded):
+    s, run = seeded
+    assert s.issue_for_period("me", "d:2026-10-25") is None
+    s.record_issue(issue_rec(run), send=send_rec(run), deliver=[], shown=[], delivered_at=DECIDED)
+    s.record_issue(issue_rec(run, profile="you", status="empty", n_shown=0), send=None, deliver=[], shown=[],
+                   delivered_at=DECIDED)
+    got = s.issue_for_period("me", "d:2026-10-25")
+    assert got is not None and got.status == "sent" and got.send_id is not None and got.profile_id == "me"
+    assert s.issue_for_period("you", "d:2026-10-25").status == "empty"
+    assert s.issue_for_period("you", "d:2026-10-25").send_id is None
+    assert s.issue_for_period("me", "d:2026-10-26") is None  # another period
+    assert s.issue_for_period("nobody", "d:2026-10-25") is None  # another subscriber
+
+
+def test_issues_ordering_and_filtering(seeded):
+    s, run = seeded
+    assert s.issues() == [] and s.issues("me") == []
+    s.record_issue(issue_rec(run, profile="you", status="empty", n_shown=0), send=None, deliver=[], shown=[],
+                   delivered_at=DECIDED)
+    s.record_issue(issue_rec(run, period="d:2026-10-25"), send=send_rec(run), deliver=[], shown=[],
+                   delivered_at=DECIDED)
+    s.record_issue(issue_rec(run, kind="weekly", period="w:2026-10-25", status="dry-run"), send=None, deliver=[],
+                   shown=[], delivered_at=DECIDED)
+    s.record_issue(issue_rec(run, period="d:2026-10-26"), send=send_rec(run, message_id="<m2>"), deliver=[],
+                   shown=[], delivered_at=DECIDED)
+    assert [(i.profile_id, i.period_key) for i in s.issues()] == [
+        ("you", "d:2026-10-25"), ("me", "d:2026-10-25"), ("me", "w:2026-10-25"), ("me", "d:2026-10-26")]
+    assert [(i.kind, i.status) for i in s.issues("me")] == [("daily", "sent"), ("weekly", "dry-run"),
+                                                           ("daily", "sent")]
+    assert [i.profile_id for i in s.issues("you")] == ["you"]
+    assert s.issues("nobody") == []
+    sent_ids = [i.send_id for i in s.issues("me") if i.status == "sent"]
+    assert len(set(sent_ids)) == 2 and None not in sent_ids
+
+
+def test_is_new_subscriber(seeded):
+    s, run = seeded
+    assert s.is_new_subscriber("brand-new")
+    # an empty decision means they have been dealt with
+    s.record_issue(issue_rec(run, profile="empty-one", status="empty", n_shown=0), send=None, deliver=[], shown=[],
+                   delivered_at=DECIDED)
+    assert not s.is_new_subscriber("empty-one")
+    # so does a dry-run decision
+    s.record_issue(issue_rec(run, profile="dry-one", status="dry-run"), send=None, deliver=[], shown=[],
+                   delivered_at=DECIDED)
+    assert not s.is_new_subscriber("dry-one")
+    # a preview email is not a sent issue
+    s.record_send(send_rec(run, profile="preview-only", kind="preview"))
+    assert s.is_new_subscriber("preview-only")
+    # a real email is, even from before issues existed
+    s.record_send(send_rec(run, profile="adopted"))
+    assert not s.is_new_subscriber("adopted")
+    # and a sent issue
+    s.record_issue(issue_rec(run, profile="sent-one"), send=send_rec(run, profile="sent-one"), deliver=[],
+                   shown=[], delivered_at=DECIDED)
+    assert not s.is_new_subscriber("sent-one")
+    # the others are unaffected
+    assert s.is_new_subscriber("brand-new") and s.is_new_subscriber("preview-only")
+
+
+# collected_on
+
+D0 = datetime(2026, 10, 25, 0, 0, tzinfo=UTC)
+D1 = D0 + timedelta(days=1)
+
+
+def run_at(s: Store, at: datetime, status: str | None = "ok", *, dry: bool = False, mode: str | None = None) -> int:
+    run = s.start_run(at, dry_run=dry, mode=mode)
+    if status is not None:
+        s.finish_run(run, at + timedelta(minutes=5), status, {})
+    return run
+
+
+def test_collected_on_counts_ok_and_partial_runs_only(store):
+    assert not store.collected_on(D0, D1)  # no runs at all
+    run_at(store, D0 + timedelta(hours=3), "failed")
+    run_at(store, D0 + timedelta(hours=4), None)  # still running / crashed before finishing
+    assert not store.collected_on(D0, D1)
+    run_at(store, D0 + timedelta(hours=5), "partial")
+    assert store.collected_on(D0, D1) is True
+    assert not store.collected_on(D1, D1 + timedelta(days=1))  # another day
+    run_at(store, D1 + timedelta(hours=1), "ok")
+    assert store.collected_on(D1, D1 + timedelta(days=1)) is True
+
+
+def test_collected_on_boundaries_are_half_open(store):
+    run_at(store, D0, "ok")
+    assert store.collected_on(D0, D1)  # start is inclusive
+    assert not store.collected_on(D0 - timedelta(days=1), D0)  # end is exclusive
+    assert store.collected_on(D0 - timedelta(days=1), D0 + timedelta(microseconds=1))
+    assert not store.collected_on(D0 + timedelta(microseconds=1), D1)
+    assert not store.collected_on(D0, D0)  # empty range
+
+
+def test_collected_on_dry_runs_only_with_flag(store):
+    run_at(store, D0 + timedelta(hours=3), "ok", dry=True)
+    assert not store.collected_on(D0, D1)
+    assert store.collected_on(D0, D1, include_dry_runs=True)
+    # a preview run fetched for real
+    run_at(store, D1 + timedelta(hours=3), "ok", mode="preview")
+    assert store.collected_on(D1, D1 + timedelta(days=1))
+    # a failed dry run counts for nothing
+    run_at(store, D1 + timedelta(days=1, hours=3), "failed", dry=True)
+    assert not store.collected_on(D1 + timedelta(days=1), D1 + timedelta(days=2), include_dry_runs=True)
+
+
+def test_collected_on_compares_instants_not_offsets(store):
+    run_at(store, datetime(2026, 10, 25, 1, 30, tzinfo=UTC), "ok")
+    tz = timezone(timedelta(hours=3))  # 04:30+03:00 is that instant
+    assert store.collected_on(datetime(2026, 10, 25, 4, 0, tzinfo=tz), datetime(2026, 10, 25, 5, 0, tzinfo=tz))
+    assert not store.collected_on(datetime(2026, 10, 25, 4, 31, tzinfo=tz), datetime(2026, 10, 25, 6, 0, tzinfo=tz))
+
+
+def test_collected_on_validates_datetimes(store):
+    with pytest.raises(ValueError, match="timezone-aware"):
+        store.collected_on(datetime(2026, 10, 25), D1)
+    with pytest.raises(ValueError, match="timezone-aware"):
+        store.collected_on(D0, datetime(2026, 10, 26))
+    with pytest.raises(ValueError, match="before start"):
+        store.collected_on(D1, D0)

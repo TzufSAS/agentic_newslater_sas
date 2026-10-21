@@ -335,3 +335,52 @@ def test_taxonomy_built_directly():
     assert t.topic("a-one") is a and t.group_of("a-one").id == "a"
     assert t.expand(["a", "old"]) == {"a-one"}
     assert t.resolve(["other"]) == (frozenset(), ("other",))
+
+
+# --- summarize ------------------------------------------------------------------------------
+
+
+def test_summarize_group_id_is_its_label(tax):
+    assert tax.summarize(["alpha"]) == ["Alpha"]
+
+
+def test_summarize_sub_topics_that_do_not_fill_a_group(tax):
+    assert tax.summarize(["alpha-one"]) == ["Alpha-One"]
+
+
+def test_summarize_group_not_repeated_by_its_sub_topics(tax):
+    assert tax.summarize(["alpha-one", "alpha", "alpha-two"]) == ["Alpha"]
+
+
+def test_summarize_all_sub_topics_chosen_one_by_one_make_the_group(tax):
+    assert tax.summarize(["alpha-two", "alpha-one"]) == ["Alpha"]
+
+
+def test_summarize_taxonomy_order_not_input_order(tax):
+    assert tax.summarize(["beta", "alpha-two"]) == ["Alpha-Two", "Beta"]
+    assert tax.summarize(["alpha-two", "beta"]) == ["Alpha-Two", "Beta"]
+
+
+def test_summarize_maps_retired_ids(tax):
+    assert tax.summarize(["old-alpha", "old-one"]) == ["Alpha", "Beta"]
+    assert tax.summarize(["old-one", "old-alpha", "beta", "alpha"]) == ["Alpha", "Beta"]
+
+
+def test_summarize_skips_unknown_and_other(tax):
+    assert tax.summarize(["zeta", "other", None, 3]) == []
+    assert tax.summarize(["zeta", "alpha-one", "other"]) == ["Alpha-One"]
+
+
+def test_summarize_no_duplicates_and_empty_input(tax):
+    assert tax.summarize(["alpha-one", "alpha-one"]) == ["Alpha-One"]
+    assert tax.summarize([]) == []
+    assert tax.summarize(iter(())) == []
+
+
+def test_summarize_lone_string_is_one_id(tax):
+    assert tax.summarize("alpha") == ["Alpha"]
+
+
+def test_summarize_real_taxonomy(real):
+    assert real.summarize(["cloud", "ai-agents"]) == ["AI agents", "Cloud providers"]
+    assert real.summarize(["sas-ram", "cloud"]) == ["SAS Retrieval Agent Manager (RAM)", "Cloud providers"]

@@ -1,0 +1,24 @@
+{% from "_parts.txt.j2" import item_sections %}
+{{ heading|upper }}{% if label %} - {{ label }}{% endif %}
+
+{{ "=" * 72 }}
+{% if intro %}
+
+{{ intro | wrap("") }}
+{% endif %}
+{% if not sections %}
+
+{{ empty | wrap("") }}
+{% if next_line %}
+{{ next_line | wrap("") }}
+{% endif %}
+{% if admin_email %}
+{{ ("Want more? Write to " ~ admin_email ~ " to add topics.") | wrap("") }}
+{% endif %}
+{% endif %}
+{{ item_sections(sections) }}
+{{ "-" * 72 }}
+{{ footer | wrap("") }}
+{% if attribution %}
+{{ attribution }}
+{% endif %}

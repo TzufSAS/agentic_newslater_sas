@@ -5,8 +5,10 @@ shown lives in ``deliveries``. Claude's output is user-agnostic too (schema v7, 
 call scores every item against the whole taxonomy in topics.yaml): ``item_enrichment`` holds
 each item's description, primary group, one-line reason and the taxonomy version it was scored
 against, ``item_topic_scores`` its sparse sub-topic scores (1..3, no row = 0). Picking items
-for a subscriber is plain code on top of those. ``issues`` records what each subscriber was
-sent per calendar period. ``item_scores`` (per-profile score and reason, before v7) is kept
+for a subscriber is plain code on top of those. ``issues`` is one decision per subscriber per
+calendar period (UNIQUE profile_id + period_key): sent (with its ``sends`` row), empty (nothing to
+send) or dry-run; ``record_issue`` writes the decision, its email and its deliveries together.
+``item_scores`` (per-profile score and reason, before v7) is kept
 as history and no longer written. What the Claude calls cost is in ``claude_calls`` (one row
 per request) and ``call_source_usage`` (each call's estimated split by source). Datetimes are stored as
 fixed-width ISO-8601 UTC strings (so they sort lexicographically) and are always
@@ -36,6 +38,8 @@ SCHEMA_VERSION = 7
 RUN_STATUSES = frozenset({"ok", "partial", "failed"})
 RUN_MODES = frozenset({"dry-run", "preview", "send"})
 SEND_KINDS = frozenset({"preview", "send"})
+ISSUE_STATUSES = frozenset({"sent", "empty", "dry-run"})
+_ISSUE_KINDS = frozenset({"welcome", "daily", "weekly", "monthly"})
 DB_KINDS = frozenset({"dry-run", "live"})
 DRY_RUN_DB_NAME = "dry-run.db"
 
@@ -254,6 +258,23 @@ class SendRecord:
     message_id: str
     recipients_count: int
     subject: str
+
+
+@dataclass(frozen=True)
+class IssueRecord:
+    """One decision about one subscriber's issue for one calendar period (``period_key``, e.g.
+    'd:2026-10-25'): 'sent' (``send_id`` is the email in ``sends``), 'empty' (nothing to send) or
+    'dry-run'. ``n_shown`` is how many items the issue holds. ``send_id`` is None on a record
+    you pass to ``record_issue`` (it assigns the id) and set on a 'sent' one read back."""
+
+    run_id: int
+    profile_id: str
+    kind: str  # welcome | daily | weekly | monthly
+    period_key: str
+    status: str  # sent | empty | dry-run
+    n_shown: int
+    decided_at: datetime
+    send_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -826,15 +847,16 @@ class Store:
             self._insert_send(conn, send)
 
     @staticmethod
-    def _insert_send(conn: sqlite3.Connection, send: SendRecord) -> None:
+    def _insert_send(conn: sqlite3.Connection, send: SendRecord) -> int:
         if send.kind not in SEND_KINDS:
             raise ValueError(f"kind must be one of {sorted(SEND_KINDS)}, got {send.kind!r}")
-        conn.execute(
+        cur = conn.execute(
             "INSERT INTO sends(run_id, profile_id, kind, sent_at, message_id, recipients_count, subject) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (send.run_id, send.profile_id, send.kind, _to_db(send.sent_at, "sent_at"),
              send.message_id, int(send.recipients_count), send.subject),
         )
+        return int(cur.lastrowid)
 
     def last_sent_at(self, profile_id: str, kind: str = "send") -> datetime | None:
         """When the newest email of ``kind`` went to ``profile_id`` (None if never)."""
@@ -853,6 +875,122 @@ class Store:
                        r["recipients_count"], r["subject"])
             for r in rows
         ]
+
+    # -- issues --------------------------------------------------------------
+
+    @staticmethod
+    def _row_to_issue(r: sqlite3.Row) -> IssueRecord:
+        return IssueRecord(
+            run_id=r["run_id"], profile_id=r["profile_id"], kind=r["kind"], period_key=r["period_key"],
+            status=r["status"], n_shown=r["n_shown"], decided_at=_from_db(r["decided_at"]),
+            send_id=r["send_id"],
+        )
+
+    def issue_for_period(self, profile_id: str, period_key: str) -> IssueRecord | None:
+        """The decision already recorded for ``profile_id`` in ``period_key`` (any status), else None."""
+        row = self._conn.execute(
+            "SELECT * FROM issues WHERE profile_id = ? AND period_key = ?", (profile_id, period_key)
+        ).fetchone()
+        return None if row is None else self._row_to_issue(row)
+
+    def issues(self, profile_id: str | None = None) -> list[IssueRecord]:
+        """Recorded issue decisions (of one profile, or all), oldest first (by id)."""
+        rows = self._conn.execute(
+            "SELECT * FROM issues" + (" WHERE profile_id = ?" if profile_id is not None else "") + " ORDER BY id",
+            (profile_id,) if profile_id is not None else (),
+        ).fetchall()
+        return [self._row_to_issue(r) for r in rows]
+
+    def is_new_subscriber(self, profile_id: str) -> bool:
+        """True while ``profile_id`` has never been dealt with: no issue row of any status (a
+        'dry-run' or 'empty' decision counts) and no real email (``sends.kind = 'send'``; a
+        'preview' does not count). A profile that was sent mail before issues existed is not new."""
+        row = self._conn.execute(
+            "SELECT EXISTS(SELECT 1 FROM issues WHERE profile_id = :p) "
+            "OR EXISTS(SELECT 1 FROM sends WHERE profile_id = :p AND kind = 'send') AS seen",
+            {"p": profile_id},
+        ).fetchone()
+        return not row["seen"]
+
+    def record_issue(
+        self,
+        issue: IssueRecord,
+        *,
+        send: SendRecord | None,
+        deliver: Iterable[str],
+        shown: Iterable[str],
+        delivered_at: datetime,
+    ) -> int:
+        """Record one issue decision atomically: the email (``send``), the issue row and the deliveries.
+
+        ``send`` is given iff ``issue.status == 'sent'``; it must be kind 'send' with the issue's
+        profile_id and run_id, and the issue row gets its id (``issue.send_id`` must be None).
+        ``deliver`` are the item urls handled for this profile (existing delivery rows are kept),
+        ``shown`` (a subset of ``deliver``) the ones in the issue; the rest get ``shown = 0``.
+        Returns how many delivery rows were new. ValueError for an invalid issue, a send that does
+        not fit it or ``shown`` not within ``deliver``, before the DB is touched; a violated
+        constraint (the profile already has an issue for ``period_key``, unknown run or item url)
+        raises sqlite3.IntegrityError. Either way nothing of the call is kept.
+        """
+        if issue.kind not in _ISSUE_KINDS:
+            raise ValueError(f"issue kind must be one of {sorted(_ISSUE_KINDS)}, got {issue.kind!r}")
+        if issue.status not in ISSUE_STATUSES:
+            raise ValueError(f"issue status must be one of {sorted(ISSUE_STATUSES)}, got {issue.status!r}")
+        for name in ("profile_id", "period_key"):
+            if not isinstance(getattr(issue, name), str) or not getattr(issue, name):
+                raise ValueError(f"issue {name} must be a non-empty string, got {getattr(issue, name)!r}")
+        if not isinstance(issue.n_shown, int) or isinstance(issue.n_shown, bool) or issue.n_shown < 0:
+            raise ValueError(f"issue n_shown must be an int >= 0, got {issue.n_shown!r}")
+        if issue.status == "empty" and issue.n_shown != 0:
+            raise ValueError(f"an empty issue shows nothing, got n_shown {issue.n_shown!r}")
+        if issue.send_id is not None:
+            raise ValueError("issue.send_id is assigned by record_issue; pass the email as send=")
+        decided = _to_db(issue.decided_at, "decided_at")
+        _to_db(delivered_at, "delivered_at")
+        if send is not None:
+            _to_db(send.sent_at, "sent_at")
+        if issue.status == "sent":
+            if send is None:
+                raise ValueError("a 'sent' issue needs its send record")
+            if send.kind != "send":
+                raise ValueError(f"the send of an issue must have kind 'send', got {send.kind!r}")
+            if send.profile_id != issue.profile_id:
+                raise ValueError("the send belongs to another profile than the issue")
+            if send.run_id != issue.run_id:
+                raise ValueError("the send belongs to another run than the issue")
+        elif send is not None:
+            raise ValueError(f"a {issue.status!r} issue has no email; send must be None")
+        urls = list(dict.fromkeys(deliver))
+        shown_urls = set(shown)
+        if not shown_urls <= set(urls):
+            raise ValueError(f"shown urls not in deliver: {sorted(shown_urls - set(urls))}")
+        with self._tx() as conn:
+            send_id = None if send is None else self._insert_send(conn, send)
+            conn.execute(
+                "INSERT INTO issues(run_id, profile_id, kind, period_key, status, send_id, n_shown, decided_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (issue.run_id, issue.profile_id, issue.kind, issue.period_key, issue.status, send_id,
+                 issue.n_shown, decided),
+            )
+            return self._insert_deliveries(conn, issue.profile_id, issue.run_id, urls, delivered_at, shown_urls)
+
+    def collected_on(self, start: datetime, end: datetime, *, include_dry_runs: bool = False) -> bool:
+        """Did a run that fetched successfully (status ok or partial) start in ``[start, end)``?
+
+        Runs of mode 'dry-run' count only with ``include_dry_runs``. Both bounds must be
+        timezone-aware; ``end`` before ``start`` is a ValueError (equal bounds: always False).
+        """
+        lo, hi = _to_db(start, "start"), _to_db(end, "end")
+        if hi < lo:
+            raise ValueError(f"end {end!r} is before start {start!r}")
+        row = self._conn.execute(
+            "SELECT EXISTS(SELECT 1 FROM runs WHERE status IN ('ok', 'partial') "
+            "AND started_at >= ? AND started_at < ?"
+            + ("" if include_dry_runs else " AND (mode IS NULL OR mode <> 'dry-run')")
+            + ") AS found",
+            (lo, hi),
+        ).fetchone()
+        return bool(row["found"])
 
     # -- enrichment ----------------------------------------------------------
 

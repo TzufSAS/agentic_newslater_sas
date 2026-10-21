@@ -28,6 +28,10 @@ on:
         description: "Save the rendered SAS Communities pages and YouTube channel pages (plus communities_meta.json) to out/debug, uploaded with the run artifact"
         type: boolean
         default: false
+      subscribers:
+        description: "Dry runs only: subscriber source for the per-subscriber issues, e.g. file:tests/fixtures/subscribers.yaml (fake addresses). Ignored in other modes."
+        type: string
+        default: ""
 
 # Never run two digests at once (cron + manual, or two crons): a second run waits for the
 # first, including its state push, and then sees the updated state.
@@ -147,6 +151,8 @@ jobs:
           # debug=true: scrapers save the pages they rendered to out/debug (public pages only;
           # part of the artifact upload below). Empty = off.
           DIGEST_DEBUG_DIR: ${{ github.event_name == 'workflow_dispatch' && inputs.debug && 'out/debug' || '' }}
+          # Dry runs only (they never email): build each subscriber's issue from this source.
+          DIGEST_SUBSCRIBERS: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'dry-run' && inputs.subscribers || '' }}
         run: |
           set -euo pipefail
           args=(run --db data/digest.db --log logs/runs.jsonl --out out)
