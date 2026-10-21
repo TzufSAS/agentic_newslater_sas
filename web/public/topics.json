@@ -1,0 +1,171 @@
+{
+  "version": 1,
+  "groups": [
+    {
+      "id": "ai-agents",
+      "label": "AI agents",
+      "label_he": "סוכני AI",
+      "topics": [
+        {
+          "id": "sas-ram",
+          "label": "SAS Retrieval Agent Manager (RAM)",
+          "label_he": "סוכנים ב-SAS RAM"
+        },
+        {
+          "id": "agent-frameworks",
+          "label": "Agent frameworks & MCP",
+          "label_he": "Frameworks לסוכנים ו-MCP"
+        },
+        {
+          "id": "genai-llms",
+          "label": "GenAI & LLMs",
+          "label_he": "GenAI ומודלי שפה (LLMs)"
+        }
+      ]
+    },
+    {
+      "id": "viya-releases",
+      "label": "Viya releases & features",
+      "label_he": "גרסאות ויכולות חדשות ב-Viya",
+      "topics": [
+        {
+          "id": "platform-releases",
+          "label": "Viya platform releases",
+          "label_he": "גרסאות של פלטפורמת Viya"
+        },
+        {
+          "id": "intelligent-decisioning",
+          "label": "SAS Intelligent Decisioning",
+          "label_he": "Intelligent Decisioning וחוקים עסקיים"
+        },
+        {
+          "id": "visual-analytics",
+          "label": "Visual Analytics & reporting",
+          "label_he": "Visual Analytics ודוחות"
+        },
+        {
+          "id": "data-management",
+          "label": "Data management & quality",
+          "label_he": "ניהול ואיכות נתונים"
+        }
+      ]
+    },
+    {
+      "id": "viya-integrations",
+      "label": "Viya integrations",
+      "label_he": "אינטגרציות עם Viya",
+      "topics": [
+        {
+          "id": "cloud",
+          "label": "Cloud providers",
+          "label_he": "ספקי ענן"
+        },
+        {
+          "id": "open-source",
+          "label": "Python, R & open source",
+          "label_he": "Python, R וקוד פתוח"
+        },
+        {
+          "id": "apis-third-party",
+          "label": "APIs & third-party apps",
+          "label_he": "APIs ואפליקציות צד שלישי"
+        }
+      ]
+    },
+    {
+      "id": "customer-use-cases",
+      "label": "Customer use cases",
+      "label_he": "שימושי לקוחות",
+      "topics": [
+        {
+          "id": "banking-insurance",
+          "label": "Banking & insurance",
+          "label_he": "בנקאות וביטוח"
+        },
+        {
+          "id": "fraud-risk-compliance",
+          "label": "Fraud, risk & compliance",
+          "label_he": "הונאות, סיכונים ורגולציה"
+        },
+        {
+          "id": "other-industries",
+          "label": "Other industries",
+          "label_he": "תעשיות אחרות"
+        }
+      ]
+    },
+    {
+      "id": "ml-mlops",
+      "label": "ML & MLOps",
+      "label_he": "ML ו-MLOps",
+      "topics": [
+        {
+          "id": "ml-statistics",
+          "label": "Machine learning & statistics",
+          "label_he": "למידת מכונה וסטטיסטיקה"
+        },
+        {
+          "id": "mlops-model-manager",
+          "label": "MLOps & SAS Model Manager",
+          "label_he": "MLOps ו-SAS Model Manager"
+        },
+        {
+          "id": "forecasting-optimization",
+          "label": "Forecasting & optimization",
+          "label_he": "חיזוי ואופטימיזציה"
+        }
+      ]
+    },
+    {
+      "id": "sas-programming",
+      "label": "SAS programming",
+      "label_he": "תכנות SAS",
+      "topics": [
+        {
+          "id": "sas-language",
+          "label": "SAS language & coding",
+          "label_he": "שפת SAS וטיפים לקוד"
+        },
+        {
+          "id": "sas9-migration",
+          "label": "SAS 9.4 & migration to Viya",
+          "label_he": "SAS 9.4 ומעבר ל-Viya"
+        }
+      ]
+    },
+    {
+      "id": "viya-admin",
+      "label": "Viya administration",
+      "label_he": "אדמיניסטרציה של Viya",
+      "topics": [
+        {
+          "id": "deployment-kubernetes",
+          "label": "Deployment & Kubernetes",
+          "label_he": "פריסה ו-Kubernetes"
+        },
+        {
+          "id": "security-upgrades",
+          "label": "Security & upgrades",
+          "label_he": "אבטחה ושדרוגים"
+        }
+      ]
+    },
+    {
+      "id": "learning-events",
+      "label": "Learning & events",
+      "label_he": "למידה ואירועים",
+      "topics": [
+        {
+          "id": "tutorials",
+          "label": "Tutorials & how-tos",
+          "label_he": "מדריכים וטיפים"
+        },
+        {
+          "id": "events-training",
+          "label": "Webinars, events & training",
+          "label_he": "וובינרים, אירועים והדרכות"
+        }
+      ]
+    }
+  ]
+}

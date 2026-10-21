@@ -12,6 +12,7 @@ dependencies = [
     "pydantic>=2",
     "python-dotenv>=1.2.4",
     "anthropic>=1.13.0",
+    "google-auth>=2.62.0",
 ]
 
 [project.optional-dependencies]

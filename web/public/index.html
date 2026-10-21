@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="robots" content="noindex">
+  <title>עדכוני SAS — הרשמה</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700&amp;display=swap">
+  <link rel="icon" href="assets/sas.png" type="image/png">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <div class="page">
+
+    <header class="masthead">
+      <div class="logos">
+        <img src="assets/mia.png" alt="מיה" width="184" height="84">
+        <span class="logos-rule" aria-hidden="true"></span>
+        <img src="assets/sas.png" alt="SAS" width="400" height="164">
+      </div>
+      <h1>עדכוני SAS</h1>
+      <p class="lead">תקציר של חדשות, גרסאות ומדריכים מעולם SAS, בנושאים ובתדירות שתבחרו.</p>
+    </header>
+
+    <p id="preview-flag" class="preview-flag" hidden>מצב תצוגה בלבד</p>
+
+    <div id="session" class="session" hidden>
+      <p class="session-text">נכנסתם עם <bdi dir="ltr" id="session-email"></bdi></p>
+      <button type="button" id="signout" class="linklike">יציאה</button>
+    </div>
+
+    <main>
+      <noscript><p class="notice notice-error">כדי להירשם צריך להפעיל JavaScript בדפדפן.</p></noscript>
+
+      <!-- One persistent live region: every message (info, success, error) is written here. -->
+      <div id="status" class="status" role="status" aria-live="polite" aria-atomic="true"></div>
+
+      <section data-view="loading" aria-busy="true">
+        <p class="loading">טוען…</p>
+      </section>
+
+      <!-- 1. Email entry -->
+      <section data-view="email" class="panel" hidden>
+        <h2 class="panel-title" tabindex="-1">הרשמה לעדכונים</h2>
+        <p class="panel-text">נשלח אליכם קישור כניסה חד־פעמי, בלי סיסמה.</p>
+        <form id="email-form" novalidate>
+          <label class="field-label" for="email">כתובת אימייל של מיה:</label>
+          <input id="email" class="input" type="email" dir="ltr" name="email" autocomplete="email" inputmode="email" autocapitalize="none" spellcheck="false" aria-describedby="email-error">
+          <p id="email-error" class="field-error" hidden></p>
+          <button type="submit" id="email-submit" class="btn btn-primary btn-wide">שלחו לי קישור כניסה</button>
+        </form>
+      </section>
+
+      <!-- 1b. Link sent -->
+      <section data-view="sent" class="panel" hidden>
+        <p class="panel-text">לא הגיע מייל?</p>
+        <div class="btn-row">
+          <button type="button" id="resend" class="btn btn-quiet">שליחה מחדש</button>
+          <button type="button" id="change-address" class="linklike">שינוי כתובת</button>
+        </div>
+      </section>
+
+      <!-- 2. Link opened on another device or browser: ask for the address again -->
+      <section data-view="confirm" class="panel" hidden>
+        <h2 class="panel-title" tabindex="-1">עוד שלב אחד לכניסה</h2>
+        <p class="panel-text">פתחתם את הקישור בדפדפן אחר מזה ששלח אותו. כדי להשלים את הכניסה, כתבו שוב את כתובת האימייל.</p>
+        <form id="confirm-form" novalidate>
+          <label class="field-label" for="confirm-email">כתובת אימייל של מיה:</label>
+          <input id="confirm-email" class="input" type="email" dir="ltr" name="email" autocomplete="email" inputmode="email" autocapitalize="none" spellcheck="false" aria-describedby="confirm-error">
+          <p id="confirm-error" class="field-error" hidden></p>
+          <div class="btn-row">
+            <button type="submit" id="confirm-submit" class="btn btn-primary">כניסה</button>
+            <button type="button" id="confirm-back" class="linklike">בקשת קישור חדש</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- 3a. Subscription form (new subscriber) -->
+      <section data-view="form" hidden>
+        <h2 class="vh" tabindex="-1">הרשמה לעדכונים</h2>
+        <form id="subscribe-form" novalidate>
+          <fieldset class="form-section">
+            <legend class="section-title">על מה תרצו לקבל עדכונים?</legend>
+            <div id="groups" class="groups"></div>
+          </fieldset>
+
+          <fieldset class="form-section">
+            <legend class="section-title">באיזו תדירות?</legend>
+            <div id="cadences" class="cadences"></div>
+          </fieldset>
+
+          <div class="action-bar">
+            <p id="action-hint" class="action-hint"></p>
+            <button type="submit" id="submit-btn" class="btn btn-primary" disabled aria-describedby="action-hint">הרשמה</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- 3b. Read-only summary (existing subscriber, or right after signing up) -->
+      <section data-view="summary" class="panel" hidden>
+        <h2 id="summary-title" class="panel-title" tabindex="-1">כבר נרשמת לעדכונים</h2>
+        <div class="summary-block">
+          <h3 class="summary-label">הנושאים שנבחרו</h3>
+          <ul id="summary-topics" class="pills"></ul>
+        </div>
+        <div class="summary-block">
+          <h3 class="summary-label">התדירות</h3>
+          <div id="summary-cadence" class="cadence-line"></div>
+        </div>
+      </section>
+
+      <!-- Unrecoverable load error -->
+      <section data-view="fatal" class="panel" hidden>
+        <button type="button" id="retry" class="btn btn-primary">ניסיון חוזר</button>
+      </section>
+    </main>
+
+  </div>
+</body>
+</html>

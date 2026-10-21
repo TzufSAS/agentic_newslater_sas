@@ -1,0 +1,59 @@
+name: Web (rules tests)
+
+# The subscription site (web/): checks that the generated files are up to date
+# (scripts/build_web.py --check) and runs the Firestore security rules tests
+# (web/test/rules.test.mjs) on the Firestore emulator, which needs Java.
+# The emulator runs the offline demo project demo-sas-digest: no secrets, no real project.
+on:
+  pull_request:
+    paths:
+      - "web/**"
+      - "topics.yaml"
+      - "scripts/build_web.py"
+      - ".github/workflows/web.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rules:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+
+      - name: Set up uv
+        # setup-uv no longer publishes floating major tags after v7; pinned to the v10.3.0 commit.
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          enable-cache: true
+
+      - name: Install Python dependencies
+        run: uv sync --frozen
+
+      - name: Generated files are up to date
+        run: uv run --frozen python scripts/build_web.py --check
+
+      - name: Set up Java (Firestore emulator)
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install web dependencies
+        working-directory: web
+        run: npm ci --no-audit --no-fund
+
+      - name: Firestore rules tests
+        working-directory: web
+        run: npm run test:rules

@@ -475,7 +475,12 @@ def test_cli_deadline_env_defers_sends(cli_env, monkeypatch, capsys):
     (("--preview",), {}, "--preview needs --as"),
     (("--no-enrich",), {}, "--no-enrich only works with --dry-run"),
     (("--preview", "--as", "d1", "--no-enrich"), {}, "--no-enrich only works with --dry-run"),
-    (("--subscribers", "firestore"), {}, "Firestore subscriber source arrives in M7.3"),
+    (("--subscribers", "firestore"), {"FIREBASE_SERVICE_ACCOUNT": "{not json"},
+     "error: FIREBASE_SERVICE_ACCOUNT is not valid JSON"),
+    (("--subscribers", "firestore"), {"FIREBASE_SERVICE_ACCOUNT": '{"type": "service_account"}'},
+     "error: FIREBASE_SERVICE_ACCOUNT is not a valid service account key"),
+    (("--subscribers", "firestore"), {"FIREBASE_PROJECT_ID": "not/a/project"},
+     "error: the Firebase project id is not a valid project id"),
     (("--subscribers", "mongo:x"), {}, "--subscribers must be file:<path> or firestore"),
     (("--subscribers", "file:"), {}, "needs a path"),
     ((), {"DIGEST_DEADLINE_S": "soon"}, "DIGEST_DEADLINE_S must be a positive number"),
@@ -492,6 +497,112 @@ def test_cli_config_errors_exit_2(cli_env, tmp_path, monkeypatch, capsys, flags,
         assert cli_env(*flags) == 2
     assert message in capsys.readouterr().err
     assert FETCH_CALLS == [] and cli_env.sender.sent == [] and not (tmp_path / "digest.db").exists()
+
+
+def _firestore_doc(uid, email, *, topics=("cloud",), cadence="daily", profile_id=None):
+    fields = {
+        "email": {"stringValue": email},
+        "topics": {"arrayValue": {"values": [{"stringValue": t} for t in topics]}},
+        "cadence": {"stringValue": cadence},
+        "created_at": {"timestampValue": "2026-09-01T00:00:00.123456789Z"},
+        "active": {"booleanValue": True},
+    }
+    if profile_id:
+        fields["profile_id"] = {"stringValue": profile_id}
+    return {"name": f"projects/p/databases/(default)/documents/subscribers/{uid}", "fields": fields}
+
+
+class _Reply:
+    status_code = 200
+
+    def __init__(self, body):
+        self.body = body
+
+    def json(self):
+        return self.body
+
+
+class _FirestoreSession:
+    def __init__(self, *bodies):
+        self.bodies = list(bodies)
+        self.calls = []
+
+    def get(self, url, params=None, headers=None, timeout=None):
+        self.calls.append((url, dict(params or {})))
+        return _Reply(self.bodies.pop(0))
+
+
+class _Creds:
+    token, valid = "ya29.test-token", True
+
+
+@pytest.fixture
+def firestore_env(cli_env, monkeypatch):
+    """`--subscribers firestore` against a canned Firestore REST reply: no credentials, no network."""
+    from digest.firestore_source import FirestoreSubscribers
+
+    session = _FirestoreSession({"documents": [_firestore_doc("uid-d1", "d1@example.com", profile_id="d1")]})
+    monkeypatch.setattr(
+        FirestoreSubscribers, "from_env",
+        classmethod(lambda cls, env=None: cls("demo-project-123", credentials=_Creds(), session=session)),
+    )
+    cli_env.firestore_session = session
+    return cli_env
+
+
+def test_cli_dry_run_with_the_firestore_source(firestore_env, tmp_path, capsys):
+    assert firestore_env("--dry-run", subscribers="firestore", at=at(SUN)) == 0
+    out = capsys.readouterr().out
+    assert "Delivery: 1 subscriber(s), 1 due:" in out and "1 dry-run" in out
+    assert "  - d1: welcome dry-run, 2 item(s), " in out and "@example." not in out
+    assert firestore_env.sender.sent == []  # a dry run emails nobody
+    ((url, params),) = firestore_env.firestore_session.calls
+    assert url.endswith("/projects/demo-project-123/databases/(default)/documents/subscribers")
+    assert params == {"pageSize": 300}
+    assert [f.name for f in (tmp_path / "out").rglob("*.html")] == ["d1-welcome.html"]
+
+
+def test_cli_send_with_the_firestore_source_delivers(firestore_env, capsys):
+    assert firestore_env(subscribers="firestore", at=at(SUN)) == 0
+    assert firestore_env.sender.to() == [["d1@example.com"]]
+    assert "Delivery: 1 subscriber(s), 1 due: 1 sent" in capsys.readouterr().out
+
+
+def test_cli_preview_with_the_firestore_source(firestore_env):
+    assert firestore_env("--preview", "--as", "uid-d1", subscribers="firestore") == 0
+    assert firestore_env.sender.to() == [[ADMIN]]
+
+
+def test_cli_reads_the_firestore_source_from_the_environment_default(firestore_env, monkeypatch):
+    monkeypatch.setenv("DIGEST_SUBSCRIBERS", "firestore")
+    assert firestore_env("--dry-run", subscribers=None, at=at(SUN)) == 0
+    assert len(firestore_env.firestore_session.calls) == 1
+
+
+def test_cli_firestore_config_errors_never_echo_the_secret(cli_env, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("FIREBASE_SERVICE_ACCOUNT", '{"type": "service_account", "private_key": "TOP-SECRET-KEY"}')
+    assert cli_env(subscribers="firestore") == 2
+    captured = capsys.readouterr()
+    assert "error: FIREBASE_SERVICE_ACCOUNT is not a valid service account key" in captured.err
+    assert "TOP-SECRET-KEY" not in captured.out + captured.err
+    assert FETCH_CALLS == [] and cli_env.sender.sent == [] and not (tmp_path / "digest.db").exists()
+
+
+def test_cli_firestore_without_any_credentials_is_a_load_error_reported_to_the_admin(cli_env, monkeypatch, capsys):
+    import google.auth
+    from google.auth.exceptions import DefaultCredentialsError
+
+    def no_credentials(**kwargs):
+        raise DefaultCredentialsError("not found")
+
+    monkeypatch.setattr(google.auth, "default", no_credentials)
+    assert cli_env(subscribers="firestore", at=at(SUN)) == 1  # nothing can be delivered
+    assert cli_env.sender.to() == [[ADMIN]]
+    assert "no Google credentials (set FIREBASE_SERVICE_ACCOUNT or use Workload Identity)" in " ".join(
+        cli_env.sender.sent[0]["text"].split())
+    assert "Subscribers: could not be read" in capsys.readouterr().out
+    assert cli_env("--preview", "--as", "d1", subscribers="firestore") == 1
+    assert "could not read the subscribers: no Google credentials" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("flags", [(), ("--preview", "--as", "d1")])

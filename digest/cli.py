@@ -107,8 +107,9 @@ def make_sender():
 
 
 def make_subscriber_source(spec: str) -> SubscriberSource:
-    """``file:<path>`` -> FileSubscribers. ``firestore`` arrives in M7.3. ConfigError otherwise
-    (the message never echoes the spec)."""
+    """``file:<path>`` -> FileSubscribers; ``firestore`` -> FirestoreSubscribers.from_env()
+    (FIREBASE_PROJECT_ID, FIREBASE_SERVICE_ACCOUNT, else Application Default Credentials looked
+    up when the subscribers load). ConfigError otherwise (messages never echo the spec or a secret)."""
     spec = (spec or "").strip()
     if spec.startswith("file:"):
         path = spec[len("file:"):].strip()
@@ -116,7 +117,12 @@ def make_subscriber_source(spec: str) -> SubscriberSource:
             raise ConfigError("--subscribers file: needs a path (file:<path>)")
         return FileSubscribers(path)
     if spec == "firestore":
-        raise ConfigError("the Firestore subscriber source arrives in M7.3; use file:<path>")
+        from digest.firestore_source import FirestoreSubscribers, SubscriberSourceConfigError
+
+        try:
+            return FirestoreSubscribers.from_env()
+        except SubscriberSourceConfigError as e:
+            raise ConfigError(str(e)) from None
     raise ConfigError("--subscribers must be file:<path> or firestore")
 
 
