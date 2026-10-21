@@ -1,0 +1,45 @@
+# Subscriber records in the shape the subscription page writes to Firestore (see
+# digest/subscribers.py). Topic ids are those of the real topics.yaml. Addresses are fake.
+subscribers:
+  uid-daily-1:
+    email: dana@example.com
+    topics: [ai-agents, cloud]  # a whole group plus one sub-topic
+    cadence: daily
+    created_at: 2026-09-01T08:00:00Z
+    active: true
+
+  uid-weekly-1:
+    email: Noam.Levi@Example.org  # mixed case: kept as written
+    topics: [viya-releases, sas-language]
+    cadence: weekly
+    created_at: "2026-09-03T10:30:00+03:00"  # a string with an offset
+    active: true
+
+  uid-monthly-1:
+    email: " ron@example.com "  # surrounding spaces are stripped
+    topics: [fraud-risk-compliance]
+    cadence: monthly
+    created_at: 2026-09-10T12:00:00Z
+    active: true
+
+  uid-inactive-1:
+    email: gone@example.org
+    topics: [ml-mlops]
+    cadence: daily
+    created_at: 2026-08-01T00:00:00Z
+    active: false
+
+  uid-override-1:
+    email: admin-owner@example.com
+    profile_id: tzuf  # admin-set profile id: keeps the existing sends history
+    topics: [agent-frameworks, sas-ram]
+    cadence: daily
+    created_at: 2026-07-01T00:00:00Z
+    active: true
+
+  uid-malformed-1:
+    email: not-an-address  # invalid: skipped with a problem line
+    topics: [cloud]
+    cadence: weekly
+    created_at: 2026-09-05T00:00:00Z
+    active: true

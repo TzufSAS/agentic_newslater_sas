@@ -1,0 +1,14 @@
+{% from "_parts.txt.j2" import line_sections %}
+{{ heading|upper }} - {{ label }}
+{{ "=" * 72 }}
+
+{% if counts_line %}
+{{ counts_line | wrap("") }}
+{% endif %}
+{% if not sections %}
+
+Nothing to report.
+{% endif %}
+{{ line_sections(sections) }}
+{{ "-" * 72 }}
+Run #{{ run_id }} | for the administrator only

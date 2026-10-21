@@ -121,6 +121,23 @@ class Taxonomy:
             raise ValueError(f"unknown topic ids: {', '.join(repr(u) for u in unknown)}")
         return selected
 
+    def summarize(self, choices: Iterable[str]) -> list[str]:
+        """English labels for an email footer: what a subscriber's ``choices`` cover.
+
+        Taxonomy order. A group whose sub-topics are all chosen (via its group id or one by
+        one) shows its group label once; otherwise each chosen sub-topic shows its own label.
+        Retired ids are mapped; unknown ids and OTHER_GROUP are skipped. No duplicates.
+        """
+        selected, _ = self.resolve(choices)
+        labels: dict[str, None] = {}  # insertion-ordered set
+        for group in self.groups:
+            chosen = [t for t in group.topics if t.id in selected]
+            if group.topics and len(chosen) == len(group.topics):
+                labels[group.label] = None
+            else:
+                labels.update((t.label, None) for t in chosen)
+        return list(labels)
+
 
 def _text(value: object) -> str:
     """str(value) for reporting, even if its __str__ is broken."""
