@@ -3,12 +3,16 @@ name: Daily digest
 # Timing. The primary trigger is EXTERNAL: a cron service calls the GitHub API at 07:10
 # Asia/Jerusalem with mode=scheduled (see README > Operations > Daily trigger). GitHub's own
 # cron is only a backup: on this repo it has started 4-8 hours late (Oct 2026).
-# mode=scheduled and the crons both run `send --if-due`, which skips (exit 0, no fetching,
-# no Claude call) before 06:45 Asia/Jerusalem or when today's digest was already sent, so
-# whichever trigger fires first sends and the rest are no-ops: at most one digest a day.
+# mode=scheduled and the crons both run `run --if-due`, which skips (exit 0, no fetching,
+# no Claude call) before 06:45 Asia/Jerusalem or when nothing is left to do that day, so
+# whichever trigger fires first sends and the rest are no-ops: nobody gets two issues a day.
 # Backup crons (UTC; GitHub cron has no time zones):
 #   04:15 UTC = 07:15 IDT (summer, UTC+3)  /  06:15 IST (winter, UTC+2)
 #   05:15 UTC = 08:15 IDT                  /  07:15 IST
+#
+# Only `main` is production. A run from any other ref may be a dry-run or a preview and never
+# pushes state (see "Check mode and inputs" and "Save state"), so a branch can be tried out
+# against the live subscriber list without sending to anyone or touching the saved database.
 on:
   schedule:
     - cron: "15 4 * * *"
@@ -29,7 +33,11 @@ on:
         type: boolean
         default: false
       subscribers:
-        description: "Dry runs only: subscriber source for the per-subscriber issues, e.g. file:tests/fixtures/subscribers.yaml (fake addresses). Ignored in other modes."
+        description: "Subscriber source: firestore (the live list) or file:tests/fixtures/subscribers.yaml (fake addresses; dry runs only)"
+        type: string
+        default: "firestore"
+      as:
+        description: "preview only: the subscriber to preview (profile id, uid or email); the preview goes to ADMIN_EMAIL only"
         type: string
         default: ""
 
@@ -45,14 +53,59 @@ permissions:
 jobs:
   digest:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       STATE_BRANCH: state
       # "scheduled" = send with --if-due; otherwise the manual choice.
       MODE: ${{ github.event_name == 'schedule' && 'scheduled' || inputs.mode }}
       BOOTSTRAP: ${{ github.event_name == 'workflow_dispatch' && inputs.bootstrap && 'true' || 'false' }}
+      # 'true' only for runs of main. Everything else is a trial run: dry-run or preview only,
+      # and nothing is pushed to the state branch.
+      IS_MAIN: ${{ github.ref == 'refs/heads/main' }}
+      # The two free-text inputs reach the shell only through these variables, never pasted
+      # into a script with the expression syntax (that would let an input inject commands).
+      # Scheduled runs and the cron backups always read the live list.
+      DIGEST_SUBSCRIBERS: ${{ github.event_name == 'workflow_dispatch' && inputs.subscribers || 'firestore' }}
+      PREVIEW_AS: ${{ github.event_name == 'workflow_dispatch' && inputs.as || '' }}
 
     steps:
+      # Before anything is installed: refuse a combination that must never run. The error text
+      # never echoes an input value (they are free text).
+      - name: Check mode and inputs
+        run: |
+          set -euo pipefail
+          case "$MODE" in
+            scheduled | send | preview | dry-run) ;;
+            *) echo "::error::Unknown mode '$MODE'"; exit 1 ;;
+          esac
+          if [ "$IS_MAIN" != "true" ] && [ "$MODE" != "dry-run" ] && [ "$MODE" != "preview" ]; then
+            echo "::error::Mode '$MODE' only runs from main. Other branches may use mode=dry-run or mode=preview: they never push state, so they record nothing permanently."
+            exit 1
+          fi
+          case "$DIGEST_SUBSCRIBERS" in
+            firestore) ;;
+            file:?*)
+              if [ "$MODE" != "dry-run" ]; then
+                echo "::error::A file: subscriber source (fake addresses) is only allowed with mode=dry-run. Use subscribers=firestore."
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error::The subscribers input must be 'firestore' or 'file:<path>' (file: only with mode=dry-run)."
+              exit 1
+              ;;
+          esac
+          if [ "$MODE" = "preview" ] && [ -z "$PREVIEW_AS" ]; then
+            echo "::error::mode=preview needs the 'as' input: the profile id, uid or email of the subscriber to preview."
+            exit 1
+          fi
+          if [ "$MODE" != "preview" ] && [ -n "$PREVIEW_AS" ]; then
+            echo "::warning::The 'as' input is only used with mode=preview; ignoring it."
+          fi
+          if [ "$BOOTSTRAP" = "true" ] && [ "$IS_MAIN" != "true" ]; then
+            echo "::warning::bootstrap only creates the state branch when run from main; this run saves nothing."
+          fi
+
       - name: Check out code
         uses: actions/checkout@v7
 
@@ -125,7 +178,7 @@ jobs:
             echo "require_db=--require-db" >> "$GITHUB_OUTPUT"
           elif [ "$rc" -eq 2 ]; then
             if [ "$BOOTSTRAP" != "true" ]; then
-              echo "::error::No '$STATE_BRANCH' branch, so there is no database to restore. Refusing to start fresh: an empty database would re-send old items and forget source health. For the very first run, start this workflow manually with mode=preview and bootstrap=true."
+              echo "::error::No '$STATE_BRANCH' branch, so there is no database to restore. Refusing to start fresh: an empty database would re-send old items and forget source health. For the very first run, start this workflow manually from main with mode=preview, as=<a subscriber> and bootstrap=true."
               exit 1
             fi
             echo "::warning::No '$STATE_BRANCH' branch: bootstrapping a new, empty database."
@@ -144,15 +197,20 @@ jobs:
           SMTP_PORT: ${{ secrets.SMTP_PORT }}
           EMAIL_USERNAME: ${{ secrets.EMAIL_USERNAME }}
           EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
-          EMAIL_RECIPIENTS: ${{ secrets.EMAIL_RECIPIENTS }}
+          # Source alerts, failed sends and the destination of previews.
+          ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
+          # Read-only key (role Cloud Datastore Viewer) for the subscribers collection.
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          # Stop starting new emails 20 minutes in (the rest are deferred to the next run);
+          # the job timeout is 25 minutes.
+          DIGEST_DEADLINE_S: "1200"
           LOG_LEVEL: INFO
           # Higher GitHub API rate limit for the sassoftware org fetcher (public repos only).
           GITHUB_TOKEN: ${{ github.token }}
           # debug=true: scrapers save the pages they rendered to out/debug (public pages only;
           # part of the artifact upload below). Empty = off.
           DIGEST_DEBUG_DIR: ${{ github.event_name == 'workflow_dispatch' && inputs.debug && 'out/debug' || '' }}
-          # Dry runs only (they never email): build each subscriber's issue from this source.
-          DIGEST_SUBSCRIBERS: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'dry-run' && inputs.subscribers || '' }}
+          # DIGEST_SUBSCRIBERS (the subscriber source) and PREVIEW_AS come from the job env.
         run: |
           set -euo pipefail
           args=(run --db data/digest.db --log logs/runs.jsonl --out out)
@@ -166,16 +224,23 @@ jobs:
           if [ -n "$REQUIRE_DB" ]; then
             args+=("$REQUIRE_DB")
           fi
-          echo "Mode: $MODE -> python -m digest ${args[*]}"
+          echo "Mode: $MODE, subscribers: $DIGEST_SUBSCRIBERS -> python -m digest ${args[*]}"
+          if [ "$MODE" = "preview" ]; then
+            # Not part of the echo above: the input may be an email address, which the Actions
+            # log must never show. One argument, so a value starting with "-" is still a value.
+            args+=("--as=$PREVIEW_AS")
+          fi
           uv run --frozen python -m digest "${args[@]}"
 
       # Runs even if the digest step failed (a failed send still fetched and enriched items,
       # and the run history matters), but only when the restore step succeeded, so a broken
       # or missing restore can never overwrite the saved state. Dry runs never save: they must
       # not change the live state (e.g. a branch's dry run could migrate the DB to a schema the
-      # code on main can't open yet).
+      # code on main can't open yet). Neither does any run from a ref other than main, so a
+      # preview from a branch records nothing permanently (its preview send row stays in the
+      # runner's copy of the database, which is thrown away with the runner).
       - name: Save state
-        if: always() && steps.restore.outcome == 'success' && env.MODE != 'dry-run'
+        if: always() && steps.restore.outcome == 'success' && env.MODE != 'dry-run' && env.IS_MAIN == 'true'
         run: |
           set -euo pipefail
           if [ ! -s data/digest.db ]; then

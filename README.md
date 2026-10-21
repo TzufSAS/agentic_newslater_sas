@@ -5,6 +5,11 @@ SQLite store, scores and summarizes new items with one shared Claude call agains
 (`topics.yaml`), and emails each subscriber their own issue (daily, weekly or monthly; HTML + plain
 text) at about 07:15 Asia/Jerusalem from GitHub Actions. Source health goes to a separate admin email.
 
+So the collection is shared (one fetch, one Claude call a morning) and the emails are per subscriber.
+People sign up, and pick their topics and cadence, on https://sas-digest-subscribe.web.app; their records live
+in Firestore and are read at every run. How to run, operate and administer it is below; day-to-day
+subscriber changes are in the [Admin runbook](#admin-runbook).
+
 ## Sources
 
 Defined in `sources.yaml` (`enabled: false` or a commented entry = off):
@@ -32,6 +37,27 @@ Running the Communities fallback scraper locally needs the browser extra and Chr
 `uv sync --extra browser && uv run playwright install chromium`. Without them that one
 source fails (shown as an alert in the digest) and the others still run.
 
+## Subscribers and issues
+
+- **Record** (Firestore collection `subscribers`, one document per person, written by the subscription page):
+  `email`, `topics` (group and/or sub-topic ids from `topics.yaml`; a group id means all its sub-topics),
+  `cadence` (`daily` | `weekly` | `monthly`), `created_at` (timestamp), `active` (boolean), and an optional
+  admin-only `profile_id`. `profile_id` is what the database, logs and `out/` use to name a person (default:
+  `fb-` + a hash of the document id), so addresses never leave the email itself. A bad record is skipped with a
+  line in the admin email; it never stops the others. Two records with the same email are one person (the oldest
+  wins).
+- **Topics**: `topics.yaml` is the taxonomy people choose from and Claude scores every item against. Ids are
+  permanent (they are stored in records); labels may be edited. After changing it, regenerate the site files
+  (see the Admin runbook).
+- **Calendar** (Asia/Jerusalem): issues go out Sun-Thu only. daily = every Sun-Thu, weekly = Sunday, monthly =
+  the first Sunday of the month; a missed or failed issue is caught up later in the same period (e.g. a weekly
+  one on Monday). A new subscriber first gets a one-time welcome (best of the last 7 days). Fetching and scoring
+  run every day, Fri/Sat included.
+- **Limits** (cap / per source / min score / max age): daily 8/3/1/7d, weekly 10/4/2/14d, monthly 15/6/2/45d,
+  welcome 8/3/2/7d. An empty daily issue is not sent (recorded `empty`); an empty weekly/monthly/welcome issue is
+  sent. Items Claude could not score yet are never shown; if nothing else is left the subscriber waits for a later
+  run.
+
 ## Run locally
 
 One run collects (fetch every source, store new items, score the backlog with one shared
@@ -51,16 +77,8 @@ uv run python -m digest run --subscribers file:subs.yaml              # send to 
 | scheduled | `run --if-due` | `data/digest.db` | like send, if the gate lets it | like send |
 
 - Subscribers: `--subscribers file:<path>` (YAML `{subscribers: {<uid>: <record>}}`, see
-  `tests/fixtures/subscribers.yaml`) or `firestore` (arrives in M7.3); default
-  `$DIGEST_SUBSCRIBERS`. Send and preview need one; a dry run without one only collects.
-- Calendar (Asia/Jerusalem): issues go out Sun-Thu only. daily = every Sun-Thu, weekly =
-  Sunday, monthly = the first Sunday of the month; a missed or failed issue is caught up later
-  in the same period (e.g. a weekly one on Monday). A new subscriber first gets a one-time
-  welcome (best of the last 7 days). Fetching and scoring run every day.
-- Limits (cap / per source / min score / max age): daily 8/3/1/7d, weekly 10/4/2/14d,
-  monthly 15/6/2/45d, welcome 8/3/2/7d. An empty daily issue is not sent (recorded `empty`);
-  an empty weekly/monthly/welcome issue is sent. Items Claude could not score yet are never
-  shown; if nothing else is left the subscriber waits for a later run.
+  `tests/fixtures/subscribers.yaml`; fake addresses) or `firestore` (the live list; needs credentials, see
+  below); default `$DIGEST_SUBSCRIBERS`. Send and preview need one; a dry run without one only collects.
 - `--preview --as ID` (profile_id, uid or email) builds that subscriber's issue as if it were
   due now, any weekday, and emails it only to `ADMIN_EMAIL`.
 - `--if-due` (send only, the scheduler's gate): before 06:45 local it exits 0 without doing
@@ -72,7 +90,7 @@ uv run python -m digest run --subscribers file:subs.yaml              # send to 
   sends. Always sent for failed/deferred sends and unreadable subscribers; for alerts and
   problems at most once per local day. Subscriber emails never contain alerts.
 - `DIGEST_DEADLINE_S`: seconds after start from which no new email is started (the rest are
-  `deferred` and caught up by the next run). Unset = no deadline; the workflow sets it at go-live.
+  `deferred` and caught up by the next run). Unset = no deadline; the workflow sets 1200 (20 min).
 
 Other options: `--sources sources.yaml`, `--topics topics.yaml`, `--db PATH`, `--out out`,
 `--log logs/runs.jsonl`, `--only id1,id2`, `--model MODEL`, `--no-enrich` (dry runs only),
@@ -81,7 +99,11 @@ Other options: `--sources sources.yaml`, `--topics topics.yaml`, `--db PATH`, `-
 - `.env` is loaded at startup (see `.env.example`); real environment variables win.
   Preview and send need `SMTP_SERVER`, `SMTP_PORT`, `EMAIL_USERNAME`, `EMAIL_PASSWORD` and
   `ADMIN_EMAIL`. A missing one is named in the error (exit 2); its value and the password are
-  never printed or logged. `EMAIL_RECIPIENTS` is no longer read.
+  never printed or logged.
+- `--subscribers firestore` reads the project `FIREBASE_PROJECT_ID` (default
+  `sas-digest-subscribe-699ec`) with the service-account key in `FIREBASE_SERVICE_ACCOUNT` (the JSON itself),
+  or, when that is unset, Application Default Credentials: locally point
+  `GOOGLE_APPLICATION_CREDENTIALS` at the key file. The key is read-only and is never logged.
 - Every DB records its kind in `meta.db_kind`: `dry-run` if a dry run created it (or its
   file is named `dry-run.db`), otherwise `live`. Preview/send refuse a `dry-run` DB.
 - A failed send records nothing for that subscriber (they stay due; the admin email names
@@ -104,16 +126,33 @@ Workflow: `.github/workflows/digest.yml` ("Daily digest"). The old
 
 1. Merge this branch into `main`. Scheduled workflows only run from the default branch,
    and a manual run needs the workflow file on `main` to show up in the Actions tab.
-2. Repository secrets (Settings > Secrets and variables > Actions). The SMTP ones already
-   exist; add the Claude key:
+2. Repository secrets (Settings > Secrets and variables > Actions), set with
+   `gh secret set NAME --repo TzufSAS/agentic_newslater_sas`:
+
+   | Secret | What |
+   |---|---|
+   | `ANTHROPIC_API_KEY` | Claude API key (the shared scoring call) |
+   | `SMTP_SERVER`, `SMTP_PORT` | Office365 SMTP, e.g. `smtp.office365.com` and `587` |
+   | `EMAIL_USERNAME`, `EMAIL_PASSWORD` | the sending mailbox (it is the From address) |
+   | `ADMIN_EMAIL` | the maintainer: gets the admin email and every `[Preview]` |
+   | `FIREBASE_SERVICE_ACCOUNT` | read-only key for the subscribers (below) |
+
+   `GITHUB_TOKEN` is not a secret to create: the workflow passes the job's own
+   `${{ github.token }}` to the run step, which gives the GitHub fetcher a higher API rate
+   limit (it only reads public repos). Locally, set `GITHUB_TOKEN` in `.env` if you hit the
+   unauthenticated limit.
+
+   **Creating `FIREBASE_SERVICE_ACCOUNT`**: Google Cloud console, project
+   `sas-digest-subscribe-699ec` > IAM & Admin > Service accounts > Create service account
+   named `digest-reader`, with the single role **Cloud Datastore Viewer** (read-only) >
+   open it > Keys > Add key > Create new key > JSON. Then:
    ```
-   gh secret set ANTHROPIC_API_KEY --repo TzufSAS/agentic_newslater_sas
+   gh secret set FIREBASE_SERVICE_ACCOUNT --repo TzufSAS/agentic_newslater_sas < key.json
    ```
-   Full list: `ANTHROPIC_API_KEY`, `SMTP_SERVER`, `SMTP_PORT`, `EMAIL_USERNAME`,
-   `EMAIL_PASSWORD`, `EMAIL_RECIPIENTS`. `GITHUB_TOKEN` is not a secret to create: the
-   workflow passes the job's own `${{ github.token }}` to the run step, which gives the
-   GitHub fetcher a higher API rate limit (it only reads public repos). Locally, set
-   `GITHUB_TOKEN` in `.env` if you hit the unauthenticated limit.
+   Keep the downloaded file private and outside the repository (`chmod 600 key.json`): the
+   local admin command needs it too (see the Admin runbook). Delete it if you do not need
+   it locally; a lost key is replaced by creating a new one and deleting the old one in the
+   console.
 3. Optional repository variable `DIGEST_MODEL` (default `claude-haiku-5-5`):
    `gh variable set DIGEST_MODEL --body claude-haiku-5-5 --repo TzufSAS/agentic_newslater_sas`.
 4. Settings > Actions > General > Workflow permissions: the workflow asks for
@@ -121,16 +160,17 @@ Workflow: `.github/workflows/digest.yml` ("Daily digest"). The old
 
 ### Bootstrap (once)
 
-There is no database yet, so the first run must be allowed to create one:
+There is no database yet, so the first run must be allowed to create one. Run it from `main`
+(other branches never save state) with a subscriber to preview, e.g. your own profile id:
 
 ```
-gh workflow run digest.yml --repo TzufSAS/agentic_newslater_sas -f mode=preview -f bootstrap=true
+gh workflow run digest.yml --repo TzufSAS/agentic_newslater_sas -f mode=preview -f as=tzuf -f bootstrap=true
 ```
 
-This fetches everything from the last day, calls Claude, emails a `[Preview]` digest,
-marks nothing, and creates the orphan `state` branch with `digest.db` and `runs.jsonl`.
-Check the email. From the next morning the schedule sends the real digest. (Bootstrap
-with `mode=dry-run` is refused: a DB created by a dry run can never send.)
+This fetches everything from the last day, calls Claude, emails a `[Preview]` issue to
+`ADMIN_EMAIL`, marks nothing delivered, and creates the orphan `state` branch with `digest.db`
+and `runs.jsonl`. Check the email. From the next morning the schedule sends the real digests.
+(Bootstrap with `mode=dry-run` is refused: a DB created by a dry run can never send.)
 
 ### Daily trigger (external cron)
 
@@ -155,40 +195,53 @@ Asia/Jerusalem**. Manually started runs (`workflow_dispatch`) begin within secon
 - The external trigger (07:10) and the backup GitHub crons (04:15 and 05:15 UTC) all run
   `run --if-due` (see Run locally for the gate). Whichever starts first after 06:45 delivers;
   the rest are no-ops once nobody is due and the day's data is collected. If a send fails, a
-  later trigger the same morning retries only the subscribers still due. (Until the M7.4
-  go-live the workflow does not pass `--subscribers` or `ADMIN_EMAIL` yet, so on this branch
-  only `mode=dry-run` runs.)
+  later trigger the same morning retries only the subscribers still due. The subscribers
+  are read from Firestore at every run, so a change in the console applies to the next one.
 - Each run restores `data/digest.db` and `logs/runs.jsonl` from the `state` branch, runs,
   then commits both back to `state` (even when the run failed). A missing `state` branch
   fails the run loudly instead of starting fresh.
-- One run at a time (`concurrency: digest`), 15 min timeout. SAS Blogs takes ~60 s; SAS
-  Communities ~1 s via the sitemap (~15-25 s if its Chromium fallback runs).
+- One run at a time (`concurrency: digest`), 25 min timeout. The run stops starting new emails
+  after 20 min (`DIGEST_DEADLINE_S=1200`); the rest are deferred and go out with the next
+  trigger. Emails are sent one at a time, 2 s apart. SAS Blogs takes ~60 s; SAS Communities
+  ~1 s via the sitemap (~15-25 s if its Chromium fallback runs).
 - Setup steps: `uv sync --frozen --extra browser`, then `playwright install --with-deps
   chromium` (apt libraries every run, ~1 min; the Chromium download is cached with
   `actions/cache` under `~/.cache/ms-playwright`, keyed on the Playwright version in `uv.lock`,
   so upgrading Playwright refetches it).
 
-### Preview or resend manually
+### Manual runs
 
-- Preview one subscriber's issue: `mode=preview` with `--as <profile_id|uid|email>` (the
-  workflow's `as` input arrives at go-live). Goes to `ADMIN_EMAIL` only; records only the
-  preview send, so the subscriber's real issue still goes out.
-- Send now (e.g. the scheduled one failed): `gh workflow run digest.yml -f mode=send`.
-  On a send day it delivers to every subscriber still due this period, whatever the time;
-  nobody gets a second issue for a period that is already decided.
-- Files only: `gh workflow run digest.yml -f mode=dry-run` (uses the live DB read-mostly:
-  stores new items and Claude results, records no issues, deliveries or sends).
+Actions > Daily digest > Run workflow, or `gh workflow run digest.yml --repo TzufSAS/agentic_newslater_sas -f ...`.
+Inputs: `mode` (default `preview`), `subscribers` (default `firestore`), `as`, `bootstrap`, `debug`.
+
+- Preview one subscriber's issue: `-f mode=preview -f as=<profile_id|uid|email>`. Goes to
+  `ADMIN_EMAIL` only; records only the preview send, so the subscriber's real issue still goes
+  out. Prefer the profile id: inputs are visible on the run page, and an email would be too.
+- Send now (e.g. the scheduled one failed): `-f mode=send`. On a send day it delivers to every
+  subscriber still due this period, whatever the time; nobody gets a second issue for a period
+  that is already decided.
+- Files only: `-f mode=dry-run` (uses the live DB read-mostly: stores new items and Claude
+  results, records no issues, deliveries or sends; nothing is emailed). With
+  `-f subscribers=file:tests/fixtures/subscribers.yaml` the issues are built for the fake
+  fixture subscribers instead of the live list; a `file:` source is refused in every other mode.
 - To re-read an old issue, download the run's artifact (`out/` and `runs.jsonl`, kept 14
   days) from the run page, or `gh run download <run id>`.
+
+**Only `main` is production.** A run started from any other branch (`--ref <branch>`, or the
+branch picker in the Actions UI) may only be `dry-run` or `preview`; `send` and `scheduled` fail
+at once with an error. Such runs never push to the `state` branch, so a preview from a branch
+(which would otherwise record its preview send) records nothing permanently. This is how to try
+a change against the live subscriber list without any risk to the state.
 
 ### Where state and logs live
 
 - `state` branch: `digest.db` (items, deliveries, issues, Claude results, runs, sends) and
   `runs.jsonl`, one commit per run ("state: run <run id> (<mode>, <time>)").
-  Inspect locally: `git fetch origin state && git show origin/state:digest.db > /tmp/d.db`.
+  Inspect locally: `git fetch origin state && git show origin/state:digest.db > data/digest.db`.
 - Actions run log: the CLI summary (status, delivery counts and one line per issue by
   profile_id, admin email, per-source results). Never an email address.
-- Artifact `digest-<run id>-<attempt>`: the HTML/text issues and admin report, and the run log.
+- Artifact `digest-<run id>-<attempt>` (14 days): every issue as sent (`<profile_id>-<kind>.html`
+  and `.txt`), the admin report (`admin.html`) and the run log.
 
 ### Recovering lost state
 
@@ -198,7 +251,7 @@ state". Options, in order of preference:
 1. Restore the branch from an older commit if it still exists (any clone that fetched
    `state`, or the commit SHA from an old run log):
    `git push origin <sha>:refs/heads/state`.
-2. Start over: run with `mode=preview` and `bootstrap=true`. The new DB has no delivery
+2. Start over: run the Bootstrap command above (`mode=preview`, `as`, `bootstrap=true`). The new DB has no delivery
    history, so the first real digest may repeat items from the last day, and "gone quiet"
    alerts restart their 14-day count.
 
@@ -213,15 +266,64 @@ step never pushes a DB that fails SQLite's integrity check.
   re-sent.
 - GitHub Actions: two runs a day of ~2-4 minutes (the skipped one takes seconds), well
   inside the free minutes for private repos.
-- Office365: one email a day (plus previews); far below sending limits.
+- Office365: one email per due subscriber a day (plus previews), 2 s apart, far below the
+  30-messages-a-minute limit. Firestore: one read of the subscribers collection per run.
 - Scheduled runs can start late or, rarely, be dropped by GitHub at busy times; the
   second cron covers the summer case.
+
+## Admin runbook
+
+All of this is done by hand in the Firebase console or in Actions; nothing needs a deploy.
+
+- **See the subscribers**: [Firestore console, `subscribers`](https://console.firebase.google.com/project/sas-digest-subscribe-699ec/firestore/databases/-default-/data/~2Fsubscribers).
+  For a table with each person's cadence, topics, profile id, sign-up date and last issue, run
+  locally (the key file is the one from "Creating `FIREBASE_SERVICE_ACCOUNT`"; the `--db` part is
+  optional and adds the last-issue column):
+  ```
+  git fetch origin state && git show origin/state:digest.db > data/digest.db
+  GOOGLE_APPLICATION_CREDENTIALS=/path/to/key.json uv run python -m digest subscribers --db data/digest.db
+  ```
+  It prints email addresses, so do not paste its output into tickets or chats.
+- **Add someone by hand**: in the console, `subscribers` > Add document (Auto-ID) with the fields
+  `email` (string), `topics` (array of topic ids, see below), `cadence` (string: `daily`, `weekly`
+  or `monthly`), `created_at` (type **timestamp**, now) and `active` (**boolean** `true`; a missing
+  `active` makes the record invalid). Optional `profile_id` (lowercase letters, digits, `-`, `_`;
+  unique): keeps that person's history under a name you choose, so someone who already has issues
+  under it gets no new welcome. A brand-new person gets their welcome issue on the next send day. If
+  the same person later signs up on the page too, the older record wins and the newer one is
+  reported in the admin email.
+- **Change topics or cadence**: edit `topics` / `cadence` in the document. It takes effect at the
+  next run.
+- **Unsubscribe**: set `active` to `false` (the record and the person's history stay), or delete
+  the document.
+- **Topic ids**: the `id:` values in [`topics.yaml`](topics.yaml). A group id subscribes to all of its
+  sub-topics: `ai-agents`, `viya-releases`, `viya-integrations`, `customer-use-cases`, `ml-mlops`,
+  `sas-programming`, `viya-admin`, `learning-events`. Unknown ids are ignored with a note in the
+  admin email; a record left with no known topic is skipped.
+- **Preview someone's next issue**: Actions > Daily digest > Run workflow > `mode` = preview,
+  `as` = their profile id (or uid, or email). It arrives as `[Preview] ...` at `ADMIN_EMAIL`
+  only. See "Manual runs".
+- **Logs and history**: the Actions run (summary by profile_id; never an address); its artifact
+  (14 days: each issue's HTML and `admin.html`); the `state` branch (`runs.jsonl`, `digest.db`).
+- **The admin email** (`ADMIN_EMAIL`): source alerts, bad subscriber records, failed or deferred
+  sends, and "could not read the subscribers". It is only sent when something needs attention.
+- **Deploying the subscription page** (after editing `topics.yaml` or `web/`): regenerate the
+  derived files, commit them (CI fails on stale ones), then from `web/` deploy. The first time on a
+  machine, `npx --yes firebase-tools@15.34.0 login`.
+  ```
+  uv run python scripts/build_web.py
+  cd web && npx --yes firebase-tools@15.34.0 deploy --only hosting,firestore:rules --project sas-digest-subscribe-699ec
+  ```
+- **Sign-in emails**: the page signs people in with an emailed link sent by Firebase from
+  `noreply@sas-digest-subscribe-699ec.firebaseapp.com`. IT must allow-list that sender (and the
+  Office365 mailbox in `EMAIL_USERNAME`), or the links and issues may be filtered as spam.
 
 ## Layout
 
 - `sources.yaml`: source registry (see Sources above).
 - `topics.yaml`: the topic taxonomy subscribers choose from and Claude scores against.
-- `profile.yaml`: the old single reader profile; no longer read by the run (removed at go-live).
+- `web/`, `scripts/build_web.py`: the subscription page (Firebase Hosting + Firestore rules) and
+  the generator for its derived files.
 - `digest/`: `sources/` (fetchers), `store.py` (SQLite), `enrich.py` (Claude),
   `schedule.py` (send calendar), `subscribers.py`, `select.py` (per-subscriber picks),
   `compose.py` (rendering), `send.py` (email), `deliver.py` (per-subscriber delivery and the

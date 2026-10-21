@@ -1,4 +1,5 @@
-"""Command line: ``python -m digest run [--dry-run | --preview --as ID] [--if-due] [--subscribers SPEC]``.
+"""Command line: ``python -m digest run [--dry-run | --preview --as ID] [--if-due] [--subscribers SPEC]``,
+and ``python -m digest subscribers`` (the admin's subscriber list, see digest.admin_cmd).
 
 One run collects (fetch every source, store new items, one shared Claude scoring call), then
 delivers per subscriber (see digest.pipeline and digest.deliver). Local time is Asia/Jerusalem.
@@ -38,7 +39,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from digest import schedule
+from digest import admin_cmd, schedule
 from digest.deliver import due_spec, find_subscriber
 from digest.enrich import DEFAULT_FALLBACK_MODEL, DEFAULT_MODEL
 from digest.pipeline import DEFAULT_LOG_PATH, EnrichOptions, RunReport, run_digest
@@ -91,6 +92,7 @@ def build_parser() -> argparse.ArgumentParser:
                      help=f"Claude model for the enrichment call (default: $DIGEST_MODEL or {DEFAULT_MODEL})")
     run.add_argument("--no-enrich", action="store_true",
                      help="with --dry-run only: skip the Claude call (unscored items are not shown)")
+    admin_cmd.add_parser(sub)
     return p
 
 
@@ -445,4 +447,6 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "run":
         return _run(args)
+    if args.command == "subscribers":
+        return admin_cmd.run(args)
     return 2
