@@ -554,16 +554,41 @@ def test_fallback_failure_is_failed(tmp_path, store, flaky):
 
 # ---------------------------------------------------------------- Claude enrichment
 
-from fake_claude import FakeClient, request_items, scored  # noqa: E402
+from fake_claude import FakeClient, request_items, text_resp, topic_scored  # noqa: E402
 
-from digest.pipeline import MAX_SHOWN, EnrichOptions  # noqa: E402
-from digest.registry import Profile  # noqa: E402
+from digest.pipeline import MAX_SHOWN, SCORING_HORIZON, EnrichOptions  # noqa: E402
+from digest.store import Enrichment, Score, SharedEnrichment  # noqa: E402
+from digest.topics import OTHER_GROUP, Group, Taxonomy, Topic  # noqa: E402
 
-PROFILE = Profile(id="me", interests="AI agents on SAS Viya", topics=["AI agents", "ML & MLOps", "Other"])
+REPO = Path(__file__).parent.parent
+
+
+def _topic(id_: str, group: str, label: str) -> Topic:
+    return Topic(id=id_, group_id=group, label=label, label_he=f"{label} (he)", description=f"About {label}.")
+
+
+TAXONOMY = Taxonomy(
+    version=2,
+    guidance="Readers are SAS practitioners.",
+    groups=(
+        Group("ai-agents", "AI agents", "סוכני AI", (
+            _topic("sas-ram", "ai-agents", "SAS RAM"),
+            _topic("agent-frameworks", "ai-agents", "Agent frameworks & MCP"),
+        )),
+        Group("ml", "ML & MLOps", "למידת מכונה", (_topic("mlops", "ml", "MLOps"),)),
+        Group(OTHER_GROUP, "Other", "אחר", (), subscribable=False),
+    ),
+    retired={},
+)
 
 
 def opts(client) -> EnrichOptions:
-    return EnrichOptions(PROFILE, client, "claude-haiku-5-5", "claude-sonnet-5-5")
+    return EnrichOptions(TAXONOMY, client, "claude-haiku-5-5", "claude-sonnet-5-5")
+
+
+def one_topic(score_fn, topic: str = "agent-frameworks", **kw):
+    """Shared-call responder: each item scores ``score_fn(item)`` on ``topic`` (0 = no sub-topic)."""
+    return topic_scored(lambda it: {topic: s} if (s := score_fn(it)) else {}, **kw)
 
 
 def many(n: int, source_id: str = "s") -> FetchResult:
@@ -583,11 +608,15 @@ def deliveries(store, profile="me") -> dict[str, int]:
     return {r["item_url"].rsplit("/", 1)[-1]: r["shown"] for r in rows}
 
 
+def titles(call) -> list[str]:
+    return sorted(i["title"] for i in request_items(call))
+
+
 def test_cap_ten_best_first_ties_newest_and_no_carry_over(tmp_path, store, scripted):
     scripted["s"] = [many(15), FetchResult("s", [], True)]
     # items 1-3 score 3, 4-12 score 2, 13-14 score 1, 15 score 0
     score = lambda it: 3 if num(it) <= 3 else 2 if num(it) <= 12 else 1 if num(it) <= 14 else 0
-    client = FakeClient(scored(score))
+    client = FakeClient(one_topic(score))
     r = go(tmp_path, [ssrc("s")], T0 + timedelta(days=1), store, enrichment=opts(client))
     assert len(client.calls) == 1
     assert r.items_new == MAX_SHOWN == 10
@@ -605,13 +634,13 @@ def test_cap_ten_best_first_ties_newest_and_no_carry_over(tmp_path, store, scrip
     d = deliveries(store)
     assert len(d) == 15
     assert {k for k, v in d.items() if v == 1} == {str(k) for k in shown}
-    r2 = go(tmp_path, [ssrc("s")], T0 + timedelta(days=2), store, enrichment=opts(FakeClient(scored(score))))
+    r2 = go(tmp_path, [ssrc("s")], T0 + timedelta(days=2), store, enrichment=opts(FakeClient(one_topic(score))))
     assert r2.items_new == 0 and "Nothing new today" in r2.html_path.read_text()
 
 
 def test_score_zero_hidden_and_nothing_new(tmp_path, store, scripted):
     scripted["s"] = [many(2)]
-    r = go(tmp_path, [ssrc("s")], T0 + timedelta(days=1), store, enrichment=opts(FakeClient(scored(lambda it: 0))))
+    r = go(tmp_path, [ssrc("s")], T0 + timedelta(days=1), store, enrichment=opts(FakeClient(one_topic(lambda it: 0))))
     html = r.html_path.read_text()
     assert r.items_new == 0 and "nothing new" in r.subject
     assert "Item 1" not in html and "2 items were found, but none looked worth your time" in html
@@ -623,17 +652,107 @@ def test_already_enriched_items_are_not_resent(tmp_path, store, scripted, monkey
     import digest.pipeline as pipeline
 
     scripted["s"] = [many(3), FetchResult("s", [RawItem("https://example.com/s/9", "Item 9", "s", T0)], True)]
-    c1 = FakeClient(scored(lambda it: 2))
+    c1 = FakeClient(one_topic(lambda it: 2))
     with monkeypatch.context() as m:  # enrichment is saved, then composing crashes
         m.setattr(pipeline, "render", lambda d: 1 / 0)
         assert go(tmp_path, [ssrc("s")], T0, store, enrichment=opts(c1)).status == "failed"
     assert len(c1.calls) == 1
-    c2 = FakeClient(scored(lambda it: 3))
+    c2 = FakeClient(one_topic(lambda it: 3))
     r = go(tmp_path, [ssrc("s")], T0 + timedelta(hours=1), store, enrichment=opts(c2))
-    assert [[i["title"] for i in request_items(c)] for c in c2.calls] == [["Item 9"]]  # only the new one
+    assert [titles(c) for c in c2.calls] == [["Item 9"]]  # only the new one
     assert r.items_new == 4
-    assert r.stats["enrichment"]["n_cached"] == 3 and r.stats["enrichment"]["n_enriched"] == 1
+    en = r.stats["enrichment"]
+    assert (en["n_pending"], en["n_sent"], en["n_enriched"], en["n_cached"]) == (1, 1, 1, 3)
     assert "About Item 1." in r.html_path.read_text()
+
+
+def test_second_run_without_new_items_makes_no_claude_call(tmp_path, store):
+    c1 = FakeClient(one_topic(lambda it: 2))
+    r1 = go(tmp_path, [src()], T0, store, enrichment=opts(c1))
+    assert len(c1.calls) == 1 and r1.stats["enrichment"]["n_sent"] == 2 and r1.items_new == 2
+    c2 = FakeClient(one_topic(lambda it: 2))
+    r2 = go(tmp_path, [src()], T0 + timedelta(days=1), store, enrichment=opts(c2))  # same 2 items fetched
+    assert c2.calls == []
+    en = r2.stats["enrichment"]
+    assert (en["n_pending"], en["n_sent"], en["n_enriched"], en["calls"], en["error"]) == (0, 0, 0, [], None)
+    assert en["tokens"] is None and en["cost_usd"] is None and en["taxonomy_version"] == TAXONOMY.version
+    assert r2.status == "ok" and len(claude_calls(store)) == 1
+
+
+def test_debug_dir_keeps_the_scores(tmp_path, store, monkeypatch):
+    monkeypatch.setenv("DIGEST_DEBUG_DIR", str(tmp_path / "debug"))
+    go(tmp_path, [src()], T0, store, enrichment=opts(FakeClient(one_topic(lambda it: 3))))
+    (dump,) = (tmp_path / "debug").glob("scores-*.json")
+    rows = json.loads(dump.read_text())
+    assert len(rows) == 2 and {r["source"] for r in rows} == {"Name good"}  # display name
+    assert all(r["scores"] == {"agent-frameworks": 3} and r["group"] == "ai-agents" and r["reason"] for r in rows)
+
+def _store_items(store, at: datetime, *names: str) -> list[str]:
+    """Store items s/<name>, first seen at ``at`` (as a fetch of a run then); returns their urls."""
+    run = store.start_run(at, dry_run=True)
+    items = [RawItem(f"https://example.com/s/{n}", f"Item {n}", "s", at) for n in names]
+    store.record_fetch(run, FetchResult("s", items, True), at)
+    store.finish_run(run, at, "ok", {})
+    return [it.url for it in items]
+
+
+def test_backlog_rescores_legacy_and_older_taxonomy_rows_once_within_the_horizon(tmp_path, store, scripted):
+    now = T0 + timedelta(days=60)
+    (old,) = _store_items(store, now - SCORING_HORIZON - timedelta(hours=1), "old")  # before the horizon
+    month = now - timedelta(days=30)
+    legacy, older, current = _store_items(store, month, "legacy", "older", "current")
+    # a pre-v7 row (as the v7 migration leaves it: taxonomy_version 0) ...
+    store.save_enrichment([Enrichment(legacy, "Old D", "AI agents", "m0", month)],
+                          [Score("me", legacy, 3, "Old R", "m0", month)])
+    # ... one scored against taxonomy v1, one against the current v2
+    store.save_shared_enrichment([
+        SharedEnrichment(u, "D", "ml", "ML & MLOps", "R", {"mlops": 1}, "m1", month, version)
+        for u, version in ((older, 1), (current, 2))
+    ])
+    scripted["s"] = [FetchResult("s", [RawItem("https://example.com/s/new", "Item new", "s", now)], True)]
+    client = FakeClient(one_topic(lambda it: 2))
+    r = go(tmp_path, [ssrc("s")], now, store, enrichment=opts(client))
+    assert len(client.calls) == 1
+    assert titles(client.calls[0]) == ["Item legacy", "Item new", "Item older"]
+    en = r.stats["enrichment"]
+    assert (en["taxonomy_version"], en["n_pending"], en["n_sent"], en["n_enriched"], en["n_cached"]) == (2, 3, 3, 3, 0)
+    assert r.items_new == 1  # only "new" is recent enough for the digest; the rest was scored anyway
+    got = store.get_shared([old, legacy, older, current, "https://example.com/s/new"], min_taxonomy_version=2)
+    assert set(got) == {legacy, older, current, "https://example.com/s/new"}
+    assert (got[legacy].group_id, got[legacy].scores, got[legacy].taxonomy_version) == (
+        "ai-agents", {"agent-frameworks": 2}, 2)
+    assert got[current].scores == {"mlops": 1} and got[current].model == "m1"  # left alone
+    assert store.get_shared([old], min_taxonomy_version=0) == {}  # never sent
+    # re-scored once: the next run sends nothing
+    again = FakeClient(one_topic(lambda it: 3))
+    r2 = go(tmp_path, [ssrc("s")], now + timedelta(hours=1), store, enrichment=opts(again))
+    assert again.calls == [] and r2.stats["enrichment"]["n_pending"] == 0
+
+
+def test_scoring_is_not_tied_to_deliveries(tmp_path, store, scripted):
+    scripted["s"] = [many(2), FetchResult("s", [], True)]
+    assert go(tmp_path, [ssrc("s")], T0, store).items_new == 2  # --no-enrich: shown unscored
+    assert deliveries(store) == {"1": 1, "2": 1}
+    client = FakeClient(one_topic(lambda it: 2))
+    r = go(tmp_path, [ssrc("s")], T0 + timedelta(days=1), store, enrichment=opts(client))
+    assert [titles(c) for c in client.calls] == [["Item 1", "Item 2"]]  # already shown, still scored
+    assert r.items_new == 0 and r.stats["enrichment"]["n_enriched"] == 2 and r.status == "ok"
+    urls = [f"https://example.com/s/{k}" for k in (1, 2)]
+    assert set(store.get_shared(urls, min_taxonomy_version=TAXONOMY.version)) == set(urls)
+
+
+def test_save_failure_still_uses_the_results(tmp_path, store, scripted, monkeypatch, caplog):
+    def broken(self, rows):
+        raise RuntimeError("disk full")
+
+    scripted["s"] = [many(2)]
+    monkeypatch.setattr(Store, "save_shared_enrichment", broken)
+    with caplog.at_level("ERROR"):
+        r = go(tmp_path, [ssrc("s")], T0 + timedelta(days=1), store, enrichment=opts(FakeClient(one_topic(lambda it: 2))))
+    assert r.stats["enrichment"]["save_error"] == "RuntimeError: disk full"
+    assert "saving the shared enrichment failed" in caplog.text
+    assert r.status == "ok" and r.items_new == 2 and "About Item 2." in r.html_path.read_text()
+    assert store.get_shared([f"https://example.com/s/{k}" for k in (1, 2)]) == {}
 
 
 def test_api_failure_still_writes_digest_and_items_get_enriched_next_run(tmp_path, store, scripted):
@@ -652,7 +771,7 @@ def test_api_failure_still_writes_digest_and_items_get_enriched_next_run(tmp_pat
     assert ">Item 12<" in html and ">Item 2<" not in html  # newest first
     assert deliveries(store) == {}  # nothing delivered: tomorrow they get enriched
 
-    good = FakeClient(scored(lambda it: 2))
+    good = FakeClient(one_topic(lambda it: 2))
     r2 = go(tmp_path, [ssrc("s")], T0 + timedelta(days=2), store, enrichment=opts(good))
     assert len(request_items(good.calls[0])) == 12
     assert r2.status == "ok" and r2.items_new == 10
@@ -662,13 +781,12 @@ def test_api_failure_still_writes_digest_and_items_get_enriched_next_run(tmp_pat
 
 
 def test_partial_enrichment_unenriched_after_scored(tmp_path, store, scripted):
-    from fake_claude import text_resp
-
     scripted["s"] = [many(3)]
+
     def only_item_1(kwargs):  # items 2 and 3 are missing from the response
         i1 = next(it["id"] for it in request_items(kwargs) if it["title"] == "Item 1")
-        return text_resp({"results": [
-            {"id": i1, "topic": "AI agents", "description": "D1", "score": 1, "reason": "R1"}]})
+        return text_resp({"results": [{"id": i1, "description": "D1", "group": "ai-agents", "reason": "R1",
+                                       "scores": [{"topic": "sas-ram", "score": 1}]}]})
 
     r = go(tmp_path, [ssrc("s")], T0 + timedelta(days=1), store, enrichment=opts(FakeClient(only_item_1)))
     html = r.html_path.read_text()
@@ -682,32 +800,36 @@ def test_partial_enrichment_unenriched_after_scored(tmp_path, store, scripted):
 
 def test_missing_client_gives_alert_and_no_delivery(tmp_path, store, scripted):
     scripted["s"] = [many(2)]
-    o = EnrichOptions(PROFILE, None, unavailable_reason="ANTHROPIC_API_KEY is not set")
+    o = EnrichOptions(TAXONOMY, None, unavailable_reason="ANTHROPIC_API_KEY is not set")
     r = go(tmp_path, [ssrc("s")], T0 + timedelta(days=1), store, enrichment=o)
     assert r.items_new == 2 and r.status == "partial"
     assert [a.detail for a in r.alerts] == ["Summaries unavailable for 2 items: ANTHROPIC_API_KEY is not set"]
     assert deliveries(store) == {}
-    assert r.stats["enrichment"]["tokens"] is None and r.stats["enrichment"]["calls"] == []
+    en = r.stats["enrichment"]
+    assert en["tokens"] is None and en["calls"] == [] and (en["n_pending"], en["n_sent"]) == (2, 0)
 
 
 def test_stats_and_log_contain_tokens_cost_models_request_ids(tmp_path, store, scripted):
     scripted["s"] = [many(2)]
-    r = go(tmp_path, [ssrc("s")], T0 + timedelta(days=1), store, enrichment=opts(FakeClient(scored(lambda it: 2))))
+    r = go(tmp_path, [ssrc("s")], T0 + timedelta(days=1), store, enrichment=opts(FakeClient(one_topic(lambda it: 2))))
     en = r.stats["enrichment"]
     assert en["tokens"] == {"input": 1000, "output": 500, "cache_creation": 0, "cache_read": 0}
     assert en["cost_usd"] == pytest.approx(0.00035)
     assert en["models"] == ["claude-haiku-5-5"] and en["request_ids"] == ["req_test"]
     assert en["calls"][0]["stop_reason"] == "end_turn" and en["calls"][0]["duration_s"] >= 0
+    assert set(en) >= {"model", "fallback_model", "taxonomy_version", "n_pending", "n_cached", "n_sent",
+                       "n_enriched", "calls", "models", "request_ids", "tokens", "cost_usd", "error"}
+    assert "save_error" not in en  # only there when saving failed
     rec = json.loads((tmp_path / "logs" / "runs.jsonl").read_text().splitlines()[-1])
     assert rec["tokens"] == en["tokens"] and rec["cost_usd"] == pytest.approx(0.00035)
     assert rec["models"] == ["claude-haiku-5-5"] and rec["request_ids"] == ["req_test"]
-    assert rec["stats"]["enrichment"]["n_shown"] == 2
+    assert rec["stats"]["enrichment"]["n_shown"] == 2 and rec["stats"]["enrichment"]["taxonomy_version"] == 2
     stored = json.loads(store._conn.execute("SELECT stats_json FROM runs WHERE id = ?", (r.run_id,)).fetchone()[0])
     assert stored["enrichment"]["cost_usd"] == pytest.approx(0.00035)
 
 
 def test_snippet_goes_to_claude_but_never_to_the_digest_or_log(tmp_path, store):
-    client = FakeClient(scored(lambda it: 2))
+    client = FakeClient(one_topic(lambda it: 2))
     r = go(tmp_path, [src()], T0, store, enrichment=opts(client))
     assert MARKER in client.calls[0]["messages"][0]["content"]
     assert MARKER not in r.html_path.read_text() and MARKER not in r.text_path.read_text()
@@ -720,6 +842,73 @@ def test_no_enrich_keeps_m2_behaviour(tmp_path, store, scripted):
     assert r.items_new == 12  # no cap without Claude
     assert "enrichment" not in r.stats
     assert len(deliveries(store)) == 12 and set(deliveries(store).values()) == {1}
+
+
+# ---------------------------------------------------------------- single-profile view (until M7.2)
+
+
+def test_profile_view_rules():
+    from digest.pipeline import _profile_view
+
+    def view(scores, group="ai-agents", label="AI agents"):
+        v = _profile_view(SharedEnrichment("u", "D", group, label, "R", scores, "m", T0, 2), TAXONOMY)
+        assert (v.description, v.reason) == ("D", "R")
+        return v.score, v.topic
+
+    assert view({"mlops": 3, "sas-ram": 1}) == (3, "ML & MLOps")  # the best sub-topic, not Claude's group
+    assert view({"sas-ram": 2, "mlops": 2}, "ml") == (2, "ML & MLOps")  # tie: Claude's group is among them
+    assert view({"mlops": 2, "sas-ram": 2}, OTHER_GROUP, "Other") == (2, "AI agents")  # else taxonomy order
+    assert view({"agent-frameworks": 1, "sas-ram": 1}, "ml") == (1, "AI agents")
+    assert view({}, OTHER_GROUP, "Other") == (0, "Other")  # no sub-topic: score 0, its stored group
+    assert view({}, "ml", "Old ML label") == (0, "ML & MLOps")  # a known group gets today's label
+    assert view({}, "retired-group", "Old label") == (0, "Old label")
+    assert view({"gone": 3, "mlops": 1}) == (1, "ML & MLOps")  # sub-topics no longer in topics.yaml: ignored
+    assert view({"gone": 3}, OTHER_GROUP, "Other") == (0, "Other")
+
+
+def test_profile_view_in_the_digest(tmp_path, store, scripted, monkeypatch):
+    import digest.pipeline as pipeline
+
+    scripted["s"] = [many(4)]
+    answers = {
+        1: ({"mlops": 3, "sas-ram": 1}, "ai-agents"),
+        2: ({"sas-ram": 2, "mlops": 2}, "ml"),
+        3: ({"mlops": 2, "sas-ram": 2}, OTHER_GROUP),
+        4: ({}, OTHER_GROUP),  # relevant to nobody: hidden, but marked delivered
+    }
+    client = FakeClient(topic_scored(lambda it: answers[num(it)][0], group=lambda it: answers[num(it)][1]))
+    digests = []
+    real_render = pipeline.render
+    monkeypatch.setattr(pipeline, "render", lambda d: (digests.append(d), real_render(d))[1])
+    r = go(tmp_path, [ssrc("s")], T0 + timedelta(days=1), store, enrichment=opts(client))
+    (digest,) = digests
+    assert {it.title: (it.score, it.topic, it.description, it.reason) for it in digest.items} == {
+        f"Item {k}": (score, topic, f"About Item {k}.", f"Why Item {k}")
+        for k, score, topic in ((1, 3, "ML & MLOps"), (2, 2, "ML & MLOps"), (3, 2, "AI agents"), (4, 0, "Other"))
+    }
+    assert r.items_new == 3 and deliveries(store) == {"1": 1, "2": 1, "3": 1, "4": 0}
+    html = r.html_path.read_text()
+    assert ">Item 4<" not in html
+    assert html.index("Top picks") < html.index(">Item 1<") < html.index(">Item 3<") < html.index(">Item 2<")
+    # the stored row keeps Claude's own primary group
+    assert store.get_shared(["https://example.com/s/3"])["https://example.com/s/3"].group_id == OTHER_GROUP
+
+
+def test_other_group_label_is_composes_catch_all_and_goes_last():
+    from digest.compose import render
+    from digest.models import Digest, DigestItem
+    from digest.pipeline import _group_label
+    from digest.topics import load_taxonomy
+
+    taxonomy = load_taxonomy(REPO / "topics.yaml")
+    assert taxonomy.groups[-1].id == OTHER_GROUP and _group_label(taxonomy, OTHER_GROUP) == "Other"
+    # compose puts its catch-all "Other" last whatever its scores and size
+    other = [DigestItem(f"Other {n}", f"https://example.com/o/{n}", "s", "S", T0, topic=_group_label(taxonomy, OTHER_GROUP),
+                        score=2, reason="R", description="D") for n in (1, 2)]
+    agents = DigestItem("Agents 1", "https://example.com/a/1", "s", "S", T0,
+                        topic=_group_label(taxonomy, "ai-agents"), score=1, reason="R", description="D")
+    html, _ = render(Digest(T0.date(), [*other, agents], [], 1, True))
+    assert html.index(">Agents 1<") < html.index(">Other 1<")
 
 
 # ---------------------------------------------------------------- Claude usage rows
@@ -745,9 +934,11 @@ def test_enrichment_call_recorded_with_split_by_source(tmp_path, store, scripted
     scripted["a"] = [many(3, "a")]
     scripted["b"] = [many(1, "b")]
     r = go(tmp_path, [ssrc("a"), ssrc("b")], T0 + timedelta(days=1), store,
-           enrichment=opts(FakeClient(scored(lambda it: 2))))
+           enrichment=opts(FakeClient(one_topic(lambda it: 2))))
     (call,) = claude_calls(store)
-    assert (call["run_id"], call["call_type"], call["profile_id"], call["source_id"]) == (r.run_id, "enrich", "me", None)
+    # the shared call serves every reader: no profile
+    assert (call["run_id"], call["call_type"], call["profile_id"], call["source_id"]) == (
+        r.run_id, "describe_score", None, None)
     assert (call["model"], call["n_items"], call["input_tokens"], call["output_tokens"]) == ("claude-haiku-5-5", 4, 1000, 500)
     assert call["cost_usd"] == pytest.approx(r.stats["enrichment"]["cost_usd"])
     assert (call["request_id"], call["stop_reason"], call["error"]) == ("req_test", "end_turn", None)
@@ -756,38 +947,41 @@ def test_enrichment_call_recorded_with_split_by_source(tmp_path, store, scripted
     assert usage["a"]["input_tokens"] > usage["b"]["input_tokens"]
     assert_split_adds_up(store, call)
     assert store.claude_usage("source")["a"]["cost_usd"] == pytest.approx(usage["a"]["cost_usd"])
+    assert set(store.claude_usage("call_type")) == {"describe_score"}
     # stats and the run log keep their shape: no per-item sizes in them
     assert "item_sizes" not in r.stats["enrichment"]["calls"][0]
     assert "item_sizes" not in (tmp_path / "logs" / "runs.jsonl").read_text()
 
 
 def test_refusal_and_fallback_give_two_call_rows(tmp_path, store, scripted):
-    from fake_claude import StopDetails, text_resp
+    from fake_claude import StopDetails
 
     scripted["a"] = [many(2, "a")]
     refusal = text_resp("", stop_reason="refusal", stop_details=StopDetails(category="cyber"))
-    go(tmp_path, [ssrc("a")], T0 + timedelta(days=1), store, enrichment=opts(FakeClient(refusal, scored(lambda it: 2))))
+    go(tmp_path, [ssrc("a")], T0 + timedelta(days=1), store,
+       enrichment=opts(FakeClient(refusal, one_topic(lambda it: 2))))
     first, second = claude_calls(store)
     assert (first["model"], first["stop_reason"], first["error"]) == ("claude-haiku-5-5", "refusal", "refusal (category cyber)")
     assert (second["model"], second["stop_reason"], second["error"]) == ("claude-sonnet-5-5", "end_turn", None)
     for call in (first, second):
-        assert call["profile_id"] == "me" and call["n_items"] == 2
+        assert (call["call_type"], call["profile_id"], call["n_items"]) == ("describe_score", None, 2)
         assert set(source_usage(store, call["id"])) == {"a"}
         assert_split_adds_up(store, call)
 
 
 def test_no_pending_items_or_no_enrich_records_no_calls(tmp_path, store, scripted):
     scripted["a"] = [many(1, "a"), FetchResult("a", [], True)]
-    client = FakeClient(scored(lambda it: 2))
+    client = FakeClient(one_topic(lambda it: 2))
     go(tmp_path, [ssrc("a")], T0 + timedelta(days=1), store, enrichment=opts(client))
     assert len(claude_calls(store)) == 1
     go(tmp_path, [ssrc("a")], T0 + timedelta(days=2), store, enrichment=opts(client))  # nothing pending
     assert len(client.calls) == 1 and len(claude_calls(store)) == 1
     scripted["b"] = [many(2, "b")]
     go(tmp_path, [ssrc("b")], T0 + timedelta(days=3), store)  # --no-enrich
-    o = EnrichOptions(PROFILE, None, unavailable_reason="no key")
-    go(tmp_path, [ssrc("b")], T0 + timedelta(days=4), store, enrichment=o)  # no client
+    o = EnrichOptions(TAXONOMY, None, unavailable_reason="no key")
+    r = go(tmp_path, [ssrc("b")], T0 + timedelta(days=4), store, enrichment=o)  # no client
     assert len(claude_calls(store)) == 1
+    assert (r.stats["enrichment"]["n_pending"], r.stats["enrichment"]["error"]) == (2, "no key")
 
 
 def test_calls_recorded_even_if_composing_fails(tmp_path, store, scripted, monkeypatch):
@@ -795,7 +989,7 @@ def test_calls_recorded_even_if_composing_fails(tmp_path, store, scripted, monke
 
     scripted["a"] = [many(2, "a")]
     monkeypatch.setattr(pipeline, "render", lambda d: 1 / 0)
-    r = go(tmp_path, [ssrc("a")], T0 + timedelta(days=1), store, enrichment=opts(FakeClient(scored(lambda it: 2))))
+    r = go(tmp_path, [ssrc("a")], T0 + timedelta(days=1), store, enrichment=opts(FakeClient(one_topic(lambda it: 2))))
     assert r.status == "failed"
     assert [c["run_id"] for c in claude_calls(store)] == [r.run_id]
 
@@ -809,6 +1003,6 @@ def test_recording_usage_failure_never_fails_the_run(tmp_path, store, scripted, 
     monkeypatch.setattr(Store, "record_claude_calls", broken)
     with caplog.at_level("ERROR"):
         r = go(tmp_path, [ssrc("a")], T0 + timedelta(days=1), store,
-               enrichment=opts(FakeClient(scored(lambda it: 2))))
+               enrichment=opts(FakeClient(one_topic(lambda it: 2))))
     assert r.status == "ok" and r.items_new == 2 and r.error is None
     assert "recording Claude usage of run" in caplog.text

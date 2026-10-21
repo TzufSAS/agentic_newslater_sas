@@ -123,13 +123,14 @@ def _args(**kw):
 
 def test_cli_enrich_options(monkeypatch, capsys):
     import digest.cli as cli
-    from digest.registry import Profile
+    from digest.topics import load_taxonomy
 
-    prof = Profile(id="x", interests="s", topics=["A"])
+    prof = load_taxonomy()  # the real topics.yaml
     assert cli._enrich_options(_args(no_enrich=True), prof) is None
 
     # no key: clear warning, client None, run continues
     o = cli._enrich_options(_args(), prof)
+    assert o.taxonomy is prof
     assert o.client is None and o.unavailable_reason == "ANTHROPIC_API_KEY is not set"
     assert "ANTHROPIC_API_KEY is not set" in capsys.readouterr().err
 

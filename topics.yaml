@@ -1,0 +1,214 @@
+# The topic taxonomy: what subscribers choose from and what Claude scores every item against.
+# Loaded and validated by digest/topics.py (load_taxonomy).
+#
+# Two levels: groups and their sub-topics. Claude gives each item one primary group and a 1-3
+# score for each sub-topic it is relevant to; subscribers pick sub-topics and/or whole groups.
+#
+# Ids (groups and sub-topics share one namespace) are PERMANENT once live: they are stored in
+# subscriber records. Never rename or delete an id; to drop or merge one, remove it from
+# `groups` and map it to a live id under `retired`. Labels and descriptions may be edited freely.
+#
+# Bump `version` when the meaning of existing topics changes (or topics are added/removed):
+# recent items scored under an older version are then scored again.
+version: 1
+
+guidance: |
+  You score each item for many readers at once: SAS consultants, Viya administrators and
+  data/analytics professionals at a SAS partner company in Israel. Each reader picked some of
+  the sub-topics below, so score every sub-topic the item is genuinely useful for.
+  Relevant to nobody (score no sub-topic and use group `other`):
+  - marketing or promotional content with no technical substance;
+  - HR, hiring, job posts, awards, or purely organizational/company news;
+  - content unrelated to SAS, analytics, data or AI.
+  SAS 9.x content is NOT excluded: it has its own sub-topic (sas9-migration).
+  Code updates (GitHub commits): bug fixes, docs and maintenance score at most 2; a 3 needs a
+  release or a notable new feature shown in the commit messages.
+
+groups:
+  - id: ai-agents
+    label: AI agents
+    label_he: סוכני AI
+    topics:
+      - id: sas-ram
+        label: SAS Retrieval Agent Manager (RAM)
+        label_he: סוכנים ב-SAS RAM
+        description: >-
+          SAS Retrieval Agent Manager (RAM) - releases, features, how-tos and use cases.
+          Other SAS agentic AI offerings go to agent-frameworks.
+      - id: agent-frameworks
+        label: Agent frameworks & MCP
+        label_he: Frameworks לסוכנים ו-MCP
+        description: >-
+          Building and running AI agents with any framework - agentic workflows, tool-using
+          agents, Model Context Protocol (MCP) servers and clients, and SAS agentic AI offerings
+          other than RAM. LLM use without agents goes to genai-llms.
+      - id: genai-llms
+        label: GenAI & LLMs
+        label_he: GenAI ומודלי שפה (LLMs)
+        description: >-
+          LLMs and generative AI without an agent focus - copilots (e.g. SAS Viya Copilot), RAG,
+          prompt engineering, LLM evaluation and governance, synthetic data generation.
+          Agents and MCP go to agent-frameworks or sas-ram.
+
+  - id: viya-releases
+    label: Viya releases & features
+    label_he: גרסאות ויכולות חדשות ב-Viya
+    topics:
+      - id: platform-releases
+        label: Viya platform releases
+        label_he: גרסאות של פלטפורמת Viya
+        description: >-
+          New SAS Viya releases and versions, release notes, what's new across the platform,
+          deprecations and end of support. A new feature of one product also scores that
+          product's own sub-topic.
+      - id: intelligent-decisioning
+        label: SAS Intelligent Decisioning
+        label_he: Intelligent Decisioning וחוקים עסקיים
+        description: >-
+          SAS Intelligent Decisioning - decision flows, business rules and rule sets,
+          publishing and running decisions.
+      - id: visual-analytics
+        label: Visual Analytics & reporting
+        label_he: Visual Analytics ודוחות
+        description: >-
+          SAS Visual Analytics and reporting - reports, dashboards, visualizations, sharing and
+          embedding reports. Power BI or Excel reporting on Viya data goes to apis-third-party.
+      - id: data-management
+        label: Data management & quality
+        label_he: ניהול ואיכות נתונים
+        description: >-
+          Data management and data quality in Viya - SAS Studio flows, SAS Information Catalog,
+          data quality, data preparation, lineage. Connecting to a specific cloud or third-party
+          product goes to the viya-integrations sub-topics.
+
+  - id: viya-integrations
+    label: Viya integrations
+    label_he: אינטגרציות עם Viya
+    topics:
+      - id: cloud
+        label: Cloud providers
+        label_he: ספקי ענן
+        description: >-
+          SAS Viya with cloud providers (Azure, AWS, GCP) - marketplace offerings, managed
+          services, cloud storage and databases. Deploying and operating Viya's Kubernetes
+          cluster goes to deployment-kubernetes.
+      - id: open-source
+        label: Python, R & open source
+        label_he: Python, R וקוד פתוח
+        description: >-
+          Python, R and open source with SAS - SWAT, saspy, sasctl, Jupyter, and using or
+          deploying open-source models with Viya.
+      - id: apis-third-party
+        label: APIs & third-party apps
+        label_he: APIs ואפליקציות צד שלישי
+        description: >-
+          Viya REST APIs and integrations with third-party products - Microsoft 365, Teams,
+          Excel, Power BI, Snowflake, Databricks, Salesforce and similar. Cloud-provider
+          services go to cloud; open-source tools go to open-source.
+
+  - id: customer-use-cases
+    label: Customer use cases
+    label_he: שימושי לקוחות
+    topics:
+      - id: banking-insurance
+        label: Banking & insurance
+        label_he: בנקאות וביטוח
+        description: >-
+          Customer stories and solutions at banks, credit card companies and insurers. Fraud,
+          AML, credit-risk and compliance use cases also score fraud-risk-compliance.
+      - id: fraud-risk-compliance
+        label: Fraud, risk & compliance
+        label_he: הונאות, סיכונים ורגולציה
+        description: >-
+          Fraud detection, AML, credit risk, regulatory and compliance use cases and solutions,
+          in any industry.
+      - id: other-industries
+        label: Other industries
+        label_he: תעשיות אחרות
+        description: >-
+          Customer use cases outside banking and insurance - public sector, health and life
+          sciences, retail, manufacturing, energy, telco and others.
+
+  - id: ml-mlops
+    label: ML & MLOps
+    label_he: ML ו-MLOps
+    topics:
+      - id: ml-statistics
+        label: Machine learning & statistics
+        label_he: למידת מכונה וסטטיסטיקה
+        description: >-
+          Machine learning and statistics - techniques, algorithms, SAS Model Studio,
+          statistical procedures. Deploying and monitoring models goes to mlops-model-manager;
+          forecasting and optimization go to forecasting-optimization.
+      - id: mlops-model-manager
+        label: MLOps & SAS Model Manager
+        label_he: MLOps ו-SAS Model Manager
+        description: >-
+          MLOps and SAS Model Manager - registering, deploying, scoring and monitoring models,
+          model governance, ModelOps.
+      - id: forecasting-optimization
+        label: Forecasting & optimization
+        label_he: חיזוי ואופטימיזציה
+        description: >-
+          SAS Visual Forecasting and time series, optimization and operations research,
+          simulation.
+
+  - id: sas-programming
+    label: SAS programming
+    label_he: תכנות SAS
+    topics:
+      - id: sas-language
+        label: SAS language & coding
+        label_he: שפת SAS וטיפים לקוד
+        description: >-
+          Writing SAS code - DATA step, PROCs, macros, PROC SQL, DS2, FedSQL, CASL, coding tips
+          and techniques. Content specific to SAS 9.4 goes to sas9-migration.
+      - id: sas9-migration
+        label: SAS 9.4 & migration to Viya
+        label_he: SAS 9.4 ומעבר ל-Viya
+        description: >-
+          SAS 9.4 content (the SAS 9 platform, its tools and administration) and migrating from
+          SAS 9 to Viya - migration tools, approaches and lessons learned.
+
+  - id: viya-admin
+    label: Viya administration
+    label_he: אדמיניסטרציה של Viya
+    topics:
+      - id: deployment-kubernetes
+        label: Deployment & Kubernetes
+        label_he: פריסה ו-Kubernetes
+        description: >-
+          Deploying and operating Viya - deployment, infrastructure as code (e.g. viya4-iac-*,
+          viya4-deployment), Kubernetes operations, sizing, performance.
+      - id: security-upgrades
+        label: Security & upgrades
+        label_he: אבטחה ושדרוגים
+        description: >-
+          Platform security and lifecycle - authentication and authorization, encryption, CVEs
+          and patches, applying updates and upgrades. What a new release contains goes to
+          platform-releases.
+
+  - id: learning-events
+    label: Learning & events
+    label_he: למידה ואירועים
+    topics:
+      - id: tutorials
+        label: Tutorials & how-tos
+        label_he: מדריכים וטיפים
+        description: >-
+          Step-by-step guides and practical tips for any SAS product. An item can score here
+          AND on its subject sub-topic.
+      - id: events-training
+        label: Webinars, events & training
+        label_he: וובינרים, אירועים והדרכות
+        description: >-
+          Webinars, conferences (such as SAS Innovate), courses, certifications and user
+          groups.
+
+  - id: other
+    label: Other
+    label_he: אחר
+    subscribable: false
+    topics: []
+
+retired: {}

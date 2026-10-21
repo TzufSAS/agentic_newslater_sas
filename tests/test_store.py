@@ -265,8 +265,8 @@ def meta(s: Store, key: str) -> str | None:
 
 
 def test_new_db_is_current_with_deliveries_and_canon_version(store):
-    assert SCHEMA_VERSION == 6
-    assert meta(store, "schema_version") == "6"
+    assert SCHEMA_VERSION == 7
+    assert meta(store, "schema_version") == str(SCHEMA_VERSION)
     assert meta(store, "canon_version") == str(CANON_VERSION)
     tables = {r[0] for r in store._conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert "deliveries" in tables
@@ -279,7 +279,7 @@ def test_migrates_v1_db_to_current(tmp_path):
     conn.close()
 
     with Store(path) as s:
-        assert meta(s, "schema_version") == "6"
+        assert meta(s, "schema_version") == str(SCHEMA_VERSION)
         assert meta(s, "canon_version") == str(CANON_VERSION)
         # v1 items survive and are simply undelivered
         assert [i.url for i in s.undelivered_items("me", day(-1))] == ["https://example.com/old"]
@@ -287,14 +287,15 @@ def test_migrates_v1_db_to_current(tmp_path):
         assert s.mark_delivered("me", r, ["https://example.com/old"], day(1)) == 1
         assert s.undelivered_items("me", day(-1)) == []
     with Store(path) as s:  # reopening a migrated DB is a no-op
-        assert meta(s, "schema_version") == "6"
+        assert meta(s, "schema_version") == str(SCHEMA_VERSION)
         assert s.undelivered_items("me", day(-1)) == []
 
 
-def test_newer_schema_rejected(tmp_path):
+@pytest.mark.parametrize("future", [SCHEMA_VERSION + 1, 99])
+def test_newer_schema_rejected(tmp_path, future):
     path = tmp_path / "future.db"
     with Store(path) as s:
-        s._conn.execute("UPDATE meta SET value = '99' WHERE key = 'schema_version'")
+        s._conn.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", (str(future),))
     with pytest.raises(RuntimeError, match="newer"):
         Store(path)
 
@@ -432,7 +433,7 @@ def test_migrates_v2_db_to_current(tmp_path, caplog):
     with caplog.at_level(logging.INFO):
         s = Store(path)
     with s:
-        assert meta(s, "schema_version") == "6"
+        assert meta(s, "schema_version") == str(SCHEMA_VERSION)
         assert "from v2 to v3" in caplog.text
         # the existing delivery survives and counts as shown
         row = s._conn.execute("SELECT shown FROM deliveries WHERE item_url = 'https://example.com/delivered'").fetchone()
@@ -445,7 +446,7 @@ def test_migrates_v2_db_to_current(tmp_path, caplog):
         )
         assert s.get_scores("me", ["https://example.com/old"])["https://example.com/old"].score == 2
     with Store(path) as s:  # reopening is a no-op
-        assert meta(s, "schema_version") == "6"
+        assert meta(s, "schema_version") == str(SCHEMA_VERSION)
         assert s.get_enrichment(["https://example.com/old"])["https://example.com/old"].description == "D"
 
 
@@ -595,7 +596,7 @@ def test_migrates_v4_db_to_v5(tmp_path, caplog):
     with caplog.at_level(logging.INFO):
         s = Store(path)
     with s:
-        assert meta(s, "schema_version") == "6"
+        assert meta(s, "schema_version") == str(SCHEMA_VERSION)
         assert "from v4 to v5 (1 earlier fallback run(s)" in caplog.text
         assert s.db_kind == "live"
         # ok rows -> 1, failed rows -> 0, the pre-v5 fallback run (found via its warning) -> 0;
@@ -613,7 +614,7 @@ def test_migrates_v4_db_to_v5(tmp_path, caplog):
         fetch_on(s, now, fb_result("yt"))
         assert s.days_primary_failing("yt", now) == 3
     with Store(path) as s:  # reopening is a no-op
-        assert meta(s, "schema_version") == "6"
+        assert meta(s, "schema_version") == str(SCHEMA_VERSION)
         assert primary_ok_rows(s, "yt") == [1, 0, 0, 0]
         assert s._conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 
@@ -640,7 +641,7 @@ def test_v5_migration_is_all_or_nothing(tmp_path, monkeypatch):
         conn.close()
     monkeypatch.undo()
     with Store(path) as s:  # and the migration simply runs again
-        assert meta(s, "schema_version") == "6"
+        assert meta(s, "schema_version") == str(SCHEMA_VERSION)
         assert primary_ok_rows(s, "yt") == [1, 0, 0]
 
 
@@ -750,7 +751,7 @@ def test_migrates_v5_db_to_v6_with_backfill(tmp_path, caplog):
     with caplog.at_level(logging.INFO):
         s = Store(path)
     with s:
-        assert meta(s, "schema_version") == "6"
+        assert meta(s, "schema_version") == str(SCHEMA_VERSION)
         assert "from v5 to v6 (5 Claude call(s) backfilled" in caplog.text
         assert "skipping run 2" in caplog.text
         rows = call_rows(s)
@@ -794,7 +795,7 @@ def test_migrates_v5_db_to_v6_with_backfill(tmp_path, caplog):
         assert (pat["calls"], pat["input_tokens"], pat["cost_usd"]) == (1, 0, 0.0)  # an unbilled failure
         assert s.claude_usage("run", run_id=6)[6]["calls"] == 2
     with Store(path) as s:  # reopening is a no-op
-        assert meta(s, "schema_version") == "6"
+        assert meta(s, "schema_version") == str(SCHEMA_VERSION)
         assert len(call_rows(s)) == 5
         assert s._conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         assert s._conn.execute("PRAGMA foreign_key_check").fetchall() == []
@@ -825,7 +826,7 @@ def test_v6_migration_is_all_or_nothing(tmp_path, monkeypatch):
         conn.close()
     monkeypatch.undo()
     with Store(path) as s:  # and the migration simply runs again
-        assert meta(s, "schema_version") == "6"
+        assert meta(s, "schema_version") == str(SCHEMA_VERSION)
         assert len(call_rows(s)) == 5
 
 
@@ -846,9 +847,13 @@ def test_new_db_schema_equals_a_migrated_one(tmp_path):
     _v4_db(tmp_path / "v4.db")
     with Store(tmp_path / "v4.db"):
         pass
+    _v6_db(tmp_path / "v6.db")
+    with Store(tmp_path / "v6.db"):
+        pass
     new = schema_of(tmp_path / "new.db")
-    assert schema_of(tmp_path / "v5.db") == new == schema_of(tmp_path / "v4.db")
-    assert {"claude_calls", "call_source_usage"} <= {r[1] for r in new}
+    assert schema_of(tmp_path / "v6.db") == schema_of(tmp_path / "v5.db") == new == schema_of(tmp_path / "v4.db")
+    assert {"claude_calls", "call_source_usage", "item_topic_scores", "issues",
+            "idx_issues_profile_period"} <= {r[1] for r in new}
 
 
 def test_record_claude_calls_and_usage_queries(store):
@@ -881,3 +886,293 @@ def test_record_claude_calls_and_usage_queries(store):
     assert store._conn.execute("SELECT COUNT(*) FROM claude_calls").fetchone()[0] == 3
     with pytest.raises(ValueError):
         store.record_claude_calls(r2, [enrich_call], datetime(2026, 3, 1))
+
+
+# ---------------------------------------------------------------- schema v7: shared scoring + issues
+
+import logging  # noqa: E402
+from collections.abc import Mapping  # noqa: E402
+
+from digest.store import Enrichment, SendRecord, SharedEnrichment  # noqa: E402
+
+V5_URLS = [f"https://e.com/{k}" for k in ("b1", "b2", "y1", "old", "n1", "y2")]  # all enriched pre-v7
+LEGACY_COLUMNS = ["item_url", "description", "topic", "model", "enriched_at"]
+
+
+def _v6_db(path) -> None:
+    """A database as the v6 code left it: the v5 history plus the usage tables, with one call."""
+    from digest import store as store_mod
+
+    _v5_db(path)
+    conn = sqlite3.connect(path)
+    conn.executescript(store_mod._V6 + f"""
+        INSERT INTO claude_calls(run_id, call_type, profile_id, model, n_items, input_tokens, output_tokens,
+                                 cost_usd, created_at)
+            VALUES (6, 'enrich', 'tzuf', '{HAIKU}', 2, 2500, 300, 0.001, '{R6}');
+        INSERT INTO call_source_usage(call_id, source_id, n_items, input_tokens, output_tokens, cost_usd)
+            VALUES (1, 'news', 2, 2500, 300, 0.001);
+        UPDATE meta SET value = '6' WHERE key = 'schema_version';
+    """)
+    conn.close()
+
+
+def usage_dump(s: Store) -> tuple[list, list]:
+    return ([tuple(r) for r in s._conn.execute("SELECT * FROM claude_calls ORDER BY id")],
+            [tuple(r) for r in s._conn.execute("SELECT * FROM call_source_usage ORDER BY call_id, source_id")])
+
+
+def names_in(conn) -> set[str]:
+    return {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
+
+
+def test_migrates_v6_db_to_v7(tmp_path, caplog):
+    path = tmp_path / "digest.db"
+    _v6_db(path)
+    with caplog.at_level(logging.INFO):
+        s = Store(path)
+    with s:
+        assert meta(s, "schema_version") == "7"
+        assert "from v6 to v7 (6 enriched item(s) to be scored again)" in caplog.text
+        assert "to v6" not in caplog.text
+        cols = {r["name"]: r for r in s._conn.execute("PRAGMA table_info(item_enrichment)")}
+        assert list(cols) == LEGACY_COLUMNS + ["group_id", "reason", "taxonomy_version"]
+        assert (cols["taxonomy_version"]["notnull"], cols["taxonomy_version"]["dflt_value"]) == (1, "0")
+        # pre-v7 rows: not scored against any taxonomy yet
+        assert [tuple(r) for r in s._conn.execute(
+            "SELECT DISTINCT group_id, reason, taxonomy_version FROM item_enrichment")] == [(None, None, 0)]
+        assert {"item_topic_scores", "issues", "idx_issues_profile_period"} <= names_in(s._conn)
+        # the legacy readers still see the old rows; the shared reader ignores them by default
+        assert s.get_enrichment(V5_URLS)["https://e.com/b1"].topic == "Other"
+        assert s.get_scores("tzuf", V5_URLS)["https://e.com/b1"].score == 2
+        assert s.get_shared(V5_URLS) == {}
+        assert s.get_shared(V5_URLS, min_taxonomy_version=0)["https://e.com/b1"] == SharedEnrichment(
+            "https://e.com/b1", "A description.", "", "Other", "", {}, HAIKU, _from_db(R1), 0)
+        assert {i.url for i in s.items_needing_enrichment(T0, 1)} == set(V5_URLS)
+        assert len(call_rows(s)) == 1  # v6 data untouched
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        s = Store(path)
+    with s:  # reopening is a no-op
+        assert "migrated" not in caplog.text
+        assert meta(s, "schema_version") == "7"
+        assert s._conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert s._conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_v5_db_to_v7_backfills_like_v6_did(tmp_path, monkeypatch):
+    _v5_db(tmp_path / "a.db")
+    _v5_db(tmp_path / "b.db")
+    monkeypatch.setattr(Store, "_migrate_v7", lambda self: 0)  # a: stop at v6, as the v6 code did
+    with Store(tmp_path / "a.db") as s:
+        assert meta(s, "schema_version") == "6"
+        at_v6 = usage_dump(s)
+    monkeypatch.undo()
+    assert len(at_v6[0]) == 5 and at_v6[1]
+    with Store(tmp_path / "b.db") as s:  # b: v5 -> v7 in one open
+        assert meta(s, "schema_version") == "7"
+        assert usage_dump(s) == at_v6
+        assert len(s.items_needing_enrichment(T0, 1)) == 6
+    with Store(tmp_path / "a.db") as s:  # a: v6 -> v7 later
+        assert meta(s, "schema_version") == "7"
+        assert usage_dump(s) == at_v6
+    assert schema_of(tmp_path / "a.db") == schema_of(tmp_path / "b.db")
+
+
+@pytest.mark.parametrize("build", [_v5_db, _v6_db], ids=["from-v5", "from-v6"])
+def test_v7_migration_is_all_or_nothing(tmp_path, monkeypatch, build):
+    from digest import store as store_mod
+
+    path = tmp_path / "digest.db"
+    build(path)
+    # fails after every v7 statement has run
+    monkeypatch.setattr(store_mod, "_V7", store_mod._V7 + ";\nINSERT INTO no_such_table VALUES (1)")
+    with pytest.raises(sqlite3.OperationalError, match="no_such_table"):
+        Store(path)
+    conn = sqlite3.connect(path)
+    try:
+        # a v5 DB keeps its (separately committed) v6 step
+        assert conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0] == "6"
+        assert [r[1] for r in conn.execute("PRAGMA table_info(item_enrichment)")] == LEGACY_COLUMNS
+        assert not {"item_topic_scores", "issues", "idx_issues_profile_period"} & names_in(conn)
+        n_calls = conn.execute("SELECT COUNT(*) FROM claude_calls").fetchone()[0]
+    finally:
+        conn.close()
+    assert n_calls == (5 if build is _v5_db else 1)
+    monkeypatch.undo()
+    with Store(path) as s:  # and the migration simply runs again
+        assert meta(s, "schema_version") == "7"
+        assert len(call_rows(s)) == n_calls  # the v6 backfill did not run twice
+        assert len(s.items_needing_enrichment(T0, 1)) == 6
+
+
+def shared(n: int, scores: dict | None = None, version: int = 1, **kw) -> SharedEnrichment:
+    fields = dict(item_url=f"https://example.com/{n}", description=f"Desc {n}", group_id="ai-agents",
+                  group_label="AI agents", reason=f"Why {n}",
+                  scores={"sas-ram": 3, "mcp": 1} if scores is None else scores,
+                  model=HAIKU, enriched_at=day(1), taxonomy_version=version)
+    return SharedEnrichment(**(fields | kw))
+
+
+def topic_rows(s: Store) -> list[tuple]:
+    return [tuple(r) for r in s._conn.execute("SELECT item_url, topic_id, score FROM item_topic_scores ORDER BY 1, 2")]
+
+
+def test_shared_enrichment_is_immutable_value():
+    scores = {"mcp": 2}
+    e = shared(1, scores=scores)
+    scores["viya"] = 3
+    assert e.scores == {"mcp": 2}  # a copy
+    with pytest.raises(TypeError):
+        e.scores["viya"] = 3  # type: ignore[index]
+    assert e == shared(1, scores={"mcp": 2}) and e != shared(1, scores={"mcp": 3})
+    assert hash(e) == hash(shared(1, scores={"mcp": 2}))
+
+
+def test_items_needing_enrichment(store):
+    r1 = store.start_run(day(0), dry_run=False)
+    store.add_items(r1, [item(1, published_at=day(-1))], day(0))
+    r2 = store.start_run(day(3), dry_run=False)
+    store.add_items(r2, [item(2), item(3, published_at=day(2)), item(4, published_at=day(-2)),
+                         item(5, published_at=day(1)), item(6)], day(3))
+    # 1, 2: nothing yet; 3: a legacy (v0) row; 4: scored with v1; 5: with v2; 6: v1, no sub-topic scored
+    store.save_enrichment([Enrichment(item(3).url, "D", "Other", "m", day(3))], [])
+    store.save_shared_enrichment([shared(4), shared(5, version=2), shared(6, scores={})])
+
+    def urls(since: datetime, version: int) -> list[int]:
+        return [int(i.url.rsplit("/", 1)[1]) for i in store.items_needing_enrichment(since, version)]
+
+    # newest published first, undated last; item 1 was first seen before the window
+    assert urls(day(1), 1) == [3, 2]
+    assert urls(day(1), 2) == [3, 4, 2, 6]
+    assert urls(day(1), 3) == [3, 5, 4, 2, 6]
+    assert urls(day(0), 1) == [3, 1, 2]
+    assert urls(day(3), 1) == [3, 2] and urls(day(3) + timedelta(microseconds=1), 1) == []
+    assert store.items_needing_enrichment(day(0), 1)[1] == item(1, published_at=day(-1))
+    for bad in (0, -1, True, "1"):
+        with pytest.raises(ValueError):
+            store.items_needing_enrichment(day(0), bad)
+    with pytest.raises(ValueError):
+        store.items_needing_enrichment(datetime(2026, 3, 1), 1)
+
+
+def test_shared_enrichment_round_trip_and_replace(store):
+    r = store.start_run(T0, dry_run=False)
+    store.add_items(r, [item(1), item(2), item(3)], T0)
+    u1, u2, u3 = (item(n).url for n in (1, 2, 3))
+    store.save_enrichment([Enrichment(u3, "Old", "Other", "m", day(0))], [])  # a legacy row, upserted below
+    a = shared(1)
+    b = shared(2, scores={}, group_id="other", group_label="Other", reason="")
+    c = shared(3, scores={"viya": 2})
+    store.save_shared_enrichment([a, b, c])
+    got = store.get_shared([u1, u2, u3, u1, "https://example.com/unknown"])
+    assert got == {u1: a, u2: b, u3: c}
+    assert got[u1].enriched_at.tzinfo is not None
+    assert got[u2].scores == {} and isinstance(got[u2].scores, Mapping)
+    with pytest.raises(TypeError):
+        got[u1].scores["mcp"] = 2  # type: ignore[index]
+    # the legacy reader sees the group label as the topic
+    assert store.get_enrichment([u1])[u1] == Enrichment(u1, "Desc 1", "AI agents", HAIKU, day(1))
+    assert store.get_enrichment([u3])[u3].description == "Desc 3"
+    assert store.get_shared([]) == {}
+
+    # saving again replaces the scores (stale sub-topics are removed, not merged); others untouched
+    store.save_shared_enrichment([shared(1, scores={"mcp": 2, "viya": 1}, description="New", version=2)])
+    assert store.get_shared([u1])[u1] == shared(1, scores={"mcp": 2, "viya": 1}, description="New", version=2)
+    assert topic_rows(store) == [(u1, "mcp", 2), (u1, "viya", 1), (u3, "viya", 2)]
+    store.save_shared_enrichment([shared(1, scores={})])
+    assert store.get_shared([u1])[u1].scores == {}
+    assert topic_rows(store) == [(u3, "viya", 2)]
+    # the same url twice in one call: the last row wins
+    store.save_shared_enrichment([shared(3, scores={"a": 1}), shared(3, scores={"b": 2}, reason="Last")])
+    assert (store.get_shared([u3])[u3].reason, topic_rows(store)) == ("Last", [(u3, "b", 2)])
+
+
+@pytest.mark.parametrize("bad, error", [
+    (dict(scores={"mcp": 4}), ValueError),
+    (dict(scores={"mcp": 0}), ValueError),  # 0 is "no row", never stored
+    (dict(scores={"mcp": True}), ValueError),
+    (dict(scores={"mcp": 2.0}), ValueError),
+    (dict(scores={"": 2}), ValueError),
+    (dict(taxonomy_version=0), ValueError),
+    (dict(group_id=""), ValueError),
+    (dict(enriched_at=datetime(2026, 3, 2)), ValueError),
+    (dict(item_url="https://example.com/never-stored"), sqlite3.IntegrityError),  # foreign key
+], ids=["score-4", "score-0", "score-bool", "score-float", "empty-topic", "version-0", "empty-group",
+        "naive-datetime", "unknown-item"])
+def test_save_shared_enrichment_is_all_or_nothing(store, bad, error):
+    r = store.start_run(T0, dry_run=False)
+    store.add_items(r, [item(1), item(2), item(3)], T0)
+    urls = [item(n).url for n in (1, 2, 3)]
+    store.save_shared_enrichment([shared(1)])
+    before = (store.get_shared(urls, min_taxonomy_version=0), topic_rows(store))
+    with pytest.raises(error):
+        store.save_shared_enrichment([shared(1, scores={"viya": 3}, description="Changed"), shared(2), shared(3, **bad)])
+    assert (store.get_shared(urls, min_taxonomy_version=0), topic_rows(store)) == before
+
+
+def test_get_shared_filters_by_taxonomy_version(store):
+    r = store.start_run(T0, dry_run=False)
+    store.add_items(r, [item(1), item(2), item(3)], T0)
+    u1, u2, u3 = (item(n).url for n in (1, 2, 3))
+    store.save_enrichment([Enrichment(u1, "Old", "Other", "m", day(1))], [])  # legacy: version 0
+    store.save_shared_enrichment([shared(2), shared(3, version=2)])
+    assert set(store.get_shared([u1, u2, u3])) == {u2, u3}
+    assert set(store.get_shared([u1, u2, u3], min_taxonomy_version=2)) == {u3}
+    assert set(store.get_shared([u1, u2, u3], min_taxonomy_version=3)) == set()
+    assert store.get_shared([u1, u2], min_taxonomy_version=0) == {
+        u1: SharedEnrichment(u1, "Old", "", "Other", "", {}, "m", day(1), 0), u2: shared(2)}
+
+
+def test_get_shared_batches_urls_and_scores(store):
+    r = store.start_run(T0, dry_run=False)
+    items = [item(n) for n in range(1200)]
+    store.add_items(r, items, T0)
+    store.save_shared_enrichment([shared(n, scores={"mcp": n % 3 + 1, f"t{n % 7}": 1}) for n in range(1200)])
+    statements: list[str] = []
+    store._conn.set_trace_callback(statements.append)
+    try:
+        got = store.get_shared([i.url for i in items] + ["https://example.com/unknown"])
+    finally:
+        store._conn.set_trace_callback(None)
+    assert len(got) == 1200
+    assert all(got[i.url].scores == {"mcp": n % 3 + 1, f"t{n % 7}": 1} for n, i in enumerate(items))
+    # 3 batches of item_enrichment and 3 of item_topic_scores, not one query per item
+    assert len([q for q in statements if q.lstrip().upper().startswith("SELECT")]) == 6
+
+
+def test_v7_table_constraints(store):
+    r = store.start_run(T0, dry_run=False)
+    store.add_items(r, [item(1)], T0)
+    store.record_send(SendRecord(r, "me", "send", T0, "<m1>", 1, "Digest"))
+    send_id = store._conn.execute("SELECT id FROM sends").fetchone()[0]
+    q = store._conn.execute
+
+    def issue(profile="me", kind="daily", period="d:2026-10-25", status="sent", send=send_id, run=r):
+        q("INSERT INTO issues(run_id, profile_id, kind, period_key, status, send_id, decided_at) "
+          "VALUES (?, ?, ?, ?, ?, ?, ?)", (run, profile, kind, period, status, send, "2026-10-25T04:10:00.000000+00:00"))
+
+    issue()
+    assert q("SELECT n_shown FROM issues").fetchone()[0] == 0  # default
+    issue(profile="you", status="empty", send=None)  # same period, another subscriber
+    issue(kind="weekly", period="w:2026-10-25", status="dry-run", send=None)
+    issue(kind="welcome", period="welcome", status="empty", send=None)
+    for bad in (
+        dict(),  # the same subscriber and period again
+        dict(kind="weekly", status="empty", send=None),  # ... even as another kind
+        dict(period="d:2026-10-26", send=None),  # sent without its email
+        dict(period="d:2026-10-26", status="empty"),  # an email for an empty issue
+        dict(period="d:2026-10-26", status="dry-run"),
+        dict(period="d:2026-10-26", status="bounced", send=None),
+        dict(period="d:2026-10-26", kind="yearly"),
+        dict(period="d:2026-10-26", send=999),  # unknown send (foreign key)
+        dict(period="d:2026-10-26", run=999),  # unknown run (foreign key)
+    ):
+        with pytest.raises(sqlite3.IntegrityError):
+            issue(**bad)
+    assert q("SELECT COUNT(*) FROM issues").fetchone()[0] == 4
+
+    u1 = item(1).url
+    q("INSERT INTO item_topic_scores VALUES (?, 'mcp', 3)", (u1,))
+    for row in ((u1, "mcp", 2), (u1, "viya", 0), (u1, "viya", 4), ("https://example.com/nope", "mcp", 1)):
+        with pytest.raises(sqlite3.IntegrityError):
+            q("INSERT INTO item_topic_scores VALUES (?, ?, ?)", row)

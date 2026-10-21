@@ -325,7 +325,8 @@ item return "link" (a number "n" from <links>), "title" and "published_at"."""
 
 
 def _enrich():
-    # Imported lazily: digest.enrich imports digest.registry -> digest.sources (this package).
+    # Imported lazily: digest.enrich imports digest.sources.base, and importing any module of
+    # digest.sources runs digest/sources/__init__.py, which imports this module.
     from digest import enrich
 
     return enrich
