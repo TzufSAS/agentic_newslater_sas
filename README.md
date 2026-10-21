@@ -259,6 +259,16 @@ A bad state commit (e.g. corrupt DB) can be undone the same way: push the previo
 to `state` (`git push --force-with-lease origin <good sha>:refs/heads/state`). The save
 step never pushes a DB that fails SQLite's integrity check.
 
+### Rolling back the multi-subscriber go-live
+
+The first run of the multi-subscriber code migrates `digest.db` to schema v7, which the old
+single-recipient code refuses to open. To go back:
+
+1. Revert the go-live merge on `main` (`git revert -m 1 <merge sha>`, via a PR).
+2. Point `state` back to its last commit from before the go-live (the newest
+   `state: run …` commit dated before the merge; `git log origin/state`), as above.
+3. Re-add the `EMAIL_RECIPIENTS` secret if it was deleted.
+
 ### Cost and limits
 
 - Claude: one call per day with only new, not-yet-scored items; a typical day (~6 items)
