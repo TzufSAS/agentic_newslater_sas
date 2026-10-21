@@ -1,8 +1,9 @@
 # SAS daily digest
 
-Personal pipeline that fetches SAS blogs, the SAS Communities library and YouTube channels, dedupes against a SQLite
-store, scores and summarizes new items with one Claude call, and emails a daily digest
-(HTML + plain text) at about 07:15 Asia/Jerusalem from GitHub Actions.
+Pipeline that fetches SAS blogs, the SAS Communities library, YouTube channels and GitHub, dedupes against a
+SQLite store, scores and summarizes new items with one shared Claude call against the topic tree
+(`topics.yaml`), and emails each subscriber their own issue (daily, weekly or monthly; HTML + plain
+text) at about 07:15 Asia/Jerusalem from GitHub Actions. Source health goes to a separate admin email.
 
 ## Sources
 
@@ -33,43 +34,66 @@ source fails (shown as an alert in the digest) and the others still run.
 
 ## Run locally
 
+One run collects (fetch every source, store new items, score the backlog with one shared
+Claude call) and then delivers one issue per due subscriber (`digest/deliver.py`).
+
 ```
-uv run python -m digest run --dry-run     # files only
-uv run python -m digest run --preview     # email a "[Preview] " copy, mark nothing
-uv run python -m digest run               # the real digest: email, then mark delivered
+uv run python -m digest run --dry-run --subscribers file:subs.yaml   # files only
+uv run python -m digest run --preview --as tzuf --subscribers file:subs.yaml
+uv run python -m digest run --subscribers file:subs.yaml              # send to everyone due
 ```
 
-| Mode | Command | DB (default) | Emails | Marks items delivered | Counts as "sent today" |
-|---|---|---|---|---|---|
-| dry run | `run --dry-run` | `data/dry-run.db` | no | only in a `dry-run` DB, never in a live DB | no |
-| preview | `run --preview` | `data/digest.db` | yes, subject `[Preview] …` | no | no |
-| send | `run` | `data/digest.db` | yes | yes, only after the send succeeded | yes |
-| scheduled | `run --if-due` | `data/digest.db` | like send, if due | like send | yes |
+| Mode | Command | DB (default) | Emails | Records issues / deliveries |
+|---|---|---|---|---|
+| dry run | `run --dry-run` | `data/dry-run.db` | no (writes `admin.*` instead of the admin email) | status `dry-run`, only in a `dry-run` DB; never in a live DB |
+| preview | `run --preview --as ID` | `data/digest.db` | one `[Preview] …` issue to `ADMIN_EMAIL` only | no (only a `preview` send row) |
+| send | `run` | `data/digest.db` | each due subscriber, then the admin email | yes, per subscriber, after their send succeeded |
+| scheduled | `run --if-due` | `data/digest.db` | like send, if the gate lets it | like send |
 
-Other options: `--sources sources.yaml`, `--profile profile.yaml`, `--db PATH`, `--out out`,
-`--log logs/runs.jsonl`, `--only id1,id2`, `--model MODEL`, `--no-enrich`,
+- Subscribers: `--subscribers file:<path>` (YAML `{subscribers: {<uid>: <record>}}`, see
+  `tests/fixtures/subscribers.yaml`) or `firestore` (arrives in M7.3); default
+  `$DIGEST_SUBSCRIBERS`. Send and preview need one; a dry run without one only collects.
+- Calendar (Asia/Jerusalem): issues go out Sun-Thu only. daily = every Sun-Thu, weekly =
+  Sunday, monthly = the first Sunday of the month; a missed or failed issue is caught up later
+  in the same period (e.g. a weekly one on Monday). A new subscriber first gets a one-time
+  welcome (best of the last 7 days). Fetching and scoring run every day.
+- Limits (cap / per source / min score / max age): daily 8/3/1/7d, weekly 10/4/2/14d,
+  monthly 15/6/2/45d, welcome 8/3/2/7d. An empty daily issue is not sent (recorded `empty`);
+  an empty weekly/monthly/welcome issue is sent. Items Claude could not score yet are never
+  shown; if nothing else is left the subscriber waits for a later run.
+- `--preview --as ID` (profile_id, uid or email) builds that subscriber's issue as if it were
+  due now, any weekday, and emails it only to `ADMIN_EMAIL`.
+- `--if-due` (send only, the scheduler's gate): before 06:45 local it exits 0 without doing
+  anything. On Fri/Sat, or from 12:00, it only collects (once a day; later triggers skip). On a
+  send day before 12:00 it delivers if any subscriber is due (or the subscribers could not be
+  read), else collects once. A plain `run` delivers on any send day, whatever the time; on
+  Fri/Sat it only collects.
+- Admin email (`ADMIN_EMAIL`): source alerts, subscriber-record problems, failed or deferred
+  sends. Always sent for failed/deferred sends and unreadable subscribers; for alerts and
+  problems at most once per local day. Subscriber emails never contain alerts.
+- `DIGEST_DEADLINE_S`: seconds after start from which no new email is started (the rest are
+  `deferred` and caught up by the next run). Unset = no deadline; the workflow sets it at go-live.
+
+Other options: `--sources sources.yaml`, `--topics topics.yaml`, `--db PATH`, `--out out`,
+`--log logs/runs.jsonl`, `--only id1,id2`, `--model MODEL`, `--no-enrich` (dry runs only),
 `--require-db` (exit 2 instead of creating a missing DB). `LOG_LEVEL=DEBUG` for more logging.
 
 - `.env` is loaded at startup (see `.env.example`); real environment variables win.
-  Preview and send need `SMTP_SERVER`, `SMTP_PORT`, `EMAIL_USERNAME`, `EMAIL_PASSWORD`,
-  `EMAIL_RECIPIENTS` (comma-separated). A missing one is named in the error (exit 2); its
-  value and the password are never printed or logged.
-- `--if-due` (send only) exits 0 without fetching or calling Claude when it is before
-  06:45 in Asia/Jerusalem, or a digest was already sent today (local date). Previews and
-  dry runs don't count.
+  Preview and send need `SMTP_SERVER`, `SMTP_PORT`, `EMAIL_USERNAME`, `EMAIL_PASSWORD` and
+  `ADMIN_EMAIL`. A missing one is named in the error (exit 2); its value and the password are
+  never printed or logged. `EMAIL_RECIPIENTS` is no longer read.
 - Every DB records its kind in `meta.db_kind`: `dry-run` if a dry run created it (or its
-  file is named `dry-run.db`), otherwise `live`. Dry runs mark deliveries only in a
-  `dry-run` DB; preview/send refuse a `dry-run` DB.
-- If sending fails, the run is `failed` (exit 1) and nothing is marked delivered, so the
-  items come back in the next digest. The digest files are still written to `out/`.
-- Exit code: 0 ok/partial/skipped, 1 failed (send failed, digest could not be built, or
-  every source failed), 2 usage/config errors.
+  file is named `dry-run.db`), otherwise `live`. Preview/send refuse a `dry-run` DB.
+- A failed send records nothing for that subscriber (they stay due; the admin email names
+  their profile_id) and the run is `partial`; if every due send failed it is `failed`.
+- Exit code: 0 ok/partial/skipped, 1 failed (every source failed, every due send failed,
+  subscribers unreadable on a send run, preview failed), 2 usage/config errors.
+- Email addresses are never written to SQLite, `runs.jsonl`, run stats, `out/` or logs:
+  subscribers are named by `profile_id` (in `out/` the admin address reads `ADMIN_EMAIL`).
 
-What a digest contains: every stored item not yet delivered to the profile (`id` in
-`profile.yaml`) and first seen in the last 7 days; at most 10 shown, best Claude score
-first; score-0 items are hidden. Sources that failed, partly failed or went quiet for 14
-days get an alert block. Output: `out/digest-YYYY-MM-DD-r<run id>.{html,txt}`, plus one
-JSON line per run in `logs/runs.jsonl` (mode, status, send message id, tokens, cost).
+Output: `out/<local date>-r<run id>/<profile_id>-<kind>.{html,txt}` (plus `admin.*` and
+`<profile_id>-<kind>-preview.*`), and one JSON line per run in `logs/runs.jsonl` (mode,
+status, `delivery` counts and per-issue outcomes, tokens, cost).
 
 ## Operations (GitHub Actions)
 
@@ -129,9 +153,11 @@ Asia/Jerusalem**. Manually started runs (`workflow_dispatch`) begin within secon
 ### Daily behavior
 
 - The external trigger (07:10) and the backup GitHub crons (04:15 and 05:15 UTC) all run
-  `run --if-due`, which skips before 06:45 local or once today's digest was sent. Whichever
-  starts first after 06:45 sends; the rest are no-ops. If the 07:10 run fails, a late
-  backup cron retries the same day.
+  `run --if-due` (see Run locally for the gate). Whichever starts first after 06:45 delivers;
+  the rest are no-ops once nobody is due and the day's data is collected. If a send fails, a
+  later trigger the same morning retries only the subscribers still due. (Until the M7.4
+  go-live the workflow does not pass `--subscribers` or `ADMIN_EMAIL` yet, so on this branch
+  only `mode=dry-run` runs.)
 - Each run restores `data/digest.db` and `logs/runs.jsonl` from the `state` branch, runs,
   then commits both back to `state` (even when the run failed). A missing `state` branch
   fails the run loudly instead of starting fresh.
@@ -144,23 +170,25 @@ Asia/Jerusalem**. Manually started runs (`workflow_dispatch`) begin within secon
 
 ### Preview or resend manually
 
-- Preview what tomorrow would look like: `gh workflow run digest.yml -f mode=preview`.
-  Marks nothing; the scheduled send still goes out.
+- Preview one subscriber's issue: `mode=preview` with `--as <profile_id|uid|email>` (the
+  workflow's `as` input arrives at go-live). Goes to `ADMIN_EMAIL` only; records only the
+  preview send, so the subscriber's real issue still goes out.
 - Send now (e.g. the scheduled one failed): `gh workflow run digest.yml -f mode=send`.
-  This ignores the clock and "already sent today", so it can send a second digest; it only
-  contains items not delivered yet.
+  On a send day it delivers to every subscriber still due this period, whatever the time;
+  nobody gets a second issue for a period that is already decided.
 - Files only: `gh workflow run digest.yml -f mode=dry-run` (uses the live DB read-mostly:
-  stores new items and Claude results, marks nothing).
-- To re-read an old digest, download the run's artifact (`out/` and `runs.jsonl`, kept 14
+  stores new items and Claude results, records no issues, deliveries or sends).
+- To re-read an old issue, download the run's artifact (`out/` and `runs.jsonl`, kept 14
   days) from the run page, or `gh run download <run id>`.
 
 ### Where state and logs live
 
-- `state` branch: `digest.db` (items, deliveries, Claude results, runs, sends) and
+- `state` branch: `digest.db` (items, deliveries, issues, Claude results, runs, sends) and
   `runs.jsonl`, one commit per run ("state: run <run id> (<mode>, <time>)").
   Inspect locally: `git fetch origin state && git show origin/state:digest.db > /tmp/d.db`.
-- Actions run log: the CLI summary (status, subject, Message-ID, per-source results).
-- Artifact `digest-<run id>-<attempt>`: the HTML/text digest and the run log.
+- Actions run log: the CLI summary (status, delivery counts and one line per issue by
+  profile_id, admin email, per-source results). Never an email address.
+- Artifact `digest-<run id>-<attempt>`: the HTML/text issues and admin report, and the run log.
 
 ### Recovering lost state
 
@@ -192,9 +220,12 @@ step never pushes a DB that fails SQLite's integrity check.
 ## Layout
 
 - `sources.yaml`: source registry (see Sources above).
-- `profile.yaml`: reader profile (interests and topics for Claude, time zone).
+- `topics.yaml`: the topic taxonomy subscribers choose from and Claude scores against.
+- `profile.yaml`: the old single reader profile; no longer read by the run (removed at go-live).
 - `digest/`: `sources/` (fetchers), `store.py` (SQLite), `enrich.py` (Claude),
-  `compose.py` (rendering), `send.py` (email), `pipeline.py` (one run), `cli.py`.
+  `schedule.py` (send calendar), `subscribers.py`, `select.py` (per-subscriber picks),
+  `compose.py` (rendering), `send.py` (email), `deliver.py` (per-subscriber delivery and the
+  admin email), `pipeline.py` (one run), `cli.py`.
 - `legacy/`, `scrapers/`, `config.py`: the old app and the scrapers the `scraper` fetcher wraps.
 
 ## Tests

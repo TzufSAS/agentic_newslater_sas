@@ -1,22 +1,26 @@
+"""The collect half of a run (fetch, store, source health, shared scoring, Claude cost) through
+run_digest. Per-subscriber delivery is in test_deliver.py; modes and the CLI in test_modes.py."""
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from digest.pipeline import run_pipeline
+from digest.pipeline import run_digest
 from digest.sources.base import FETCHERS, FetchResult, RawItem, SourceConfig
 from digest.store import Store
+from digest.subscribers import LoadResult, Subscriber
 
-T0 = datetime(2026, 3, 1, 6, 0, tzinfo=UTC)
+T0 = datetime(2026, 3, 1, 6, 0, tzinfo=UTC)  # a Sunday
 MARKER = "SNIPPET-MARKER-9f3a7c"
+ADMIN = "admin@ops.test"
 
 SEEN_SINCE: dict[str, list[datetime]] = {}
 
 
 class OkSender:
     def send(self, subject, html, text, recipients):
-        return "<ok@example.com>"
+        return "<ok@mail.fake>"
 
 
 class FixedFetcher:
@@ -61,36 +65,33 @@ def src(id_="good", type_=FixedFetcher.type, **kw) -> SourceConfig:
 
 def go(tmp_path, sources, now, store=None, **kw):
     kw.setdefault("log_path", tmp_path / "logs" / "runs.jsonl")
-    kw.setdefault("profile_id", "me")
     if store is None:
         with Store(tmp_path / "t.db", kind="dry-run") as s:
-            return run_pipeline(sources, s, now, tmp_path / "out", **kw)
-    return run_pipeline(sources, store, now, tmp_path / "out", **kw)
+            return run_digest(sources, s, now, tmp_path / "out", **kw)
+    return run_digest(sources, store, now, tmp_path / "out", **kw)
 
 
 @pytest.fixture
 def store(tmp_path):
-    # These tests model the dry-run DB (dry runs mark deliveries there); live-DB and
-    # send/preview behaviour is in test_modes.py.
+    # These tests model the dry-run DB; live-DB and send/preview behaviour is in test_modes.py.
     with Store(tmp_path / "t.db", kind="dry-run") as s:
         yield s
 
 
+def admin_text(r) -> str:
+    """The admin report a dry run wrote (source alerts go only there, never to subscribers)."""
+    assert r.admin is not None and r.admin["status"] == "written"
+    return " ".join(Path(r.admin["text_path"]).read_text().split())
+
+
 def test_first_run_then_nothing_new(tmp_path, store):
     r1 = go(tmp_path, [src()], T0, store)
-    assert r1.status == "ok"
-    assert r1.items_new == 2
-    assert "2 new" in r1.subject
-    assert r1.html_path == tmp_path / "out" / f"digest-2026-03-01-r{r1.run_id}.html"
-    assert r1.text_path.name == f"digest-2026-03-01-r{r1.run_id}.txt"
-    html = r1.html_path.read_text()
-    assert "Article 1 from good" in html and "Article 2 from good" in html
-    assert "Article 1 from good" in r1.text_path.read_text()
-
+    assert r1.status == "ok" and r1.mode == "dry-run" and r1.error is None
+    assert r1.items_inserted == r1.stats["items_inserted"] == 2
+    assert r1.admin is None and r1.issues == []  # nothing to report, nobody to deliver to
+    assert r1.stats["delivery"]["delivered"] is False
     r2 = go(tmp_path, [src()], T0 + timedelta(days=1), store)
-    assert r2.status == "ok"
-    assert r2.items_new == 0
-    assert "nothing new" in r2.subject
+    assert r2.status == "ok" and r2.items_inserted == 0
     assert r2.stats["sources"]["good"]["found"] == 2
     assert r2.stats["sources"]["good"]["new"] == 0
 
@@ -98,13 +99,12 @@ def test_first_run_then_nothing_new(tmp_path, store):
 def test_failing_source_gives_partial_and_others_still_run(tmp_path, store):
     r = go(tmp_path, [src("bad", RaisingFetcher.type), src("good")], T0, store)
     assert r.status == "partial"
-    assert r.items_new == 2
+    assert r.items_inserted == 2
     assert [(a.source_id, a.kind) for a in r.alerts] == [("bad", "failed")]
     assert "kaboom" in r.alerts[0].detail
-    assert "Could not fetch Name bad" in r.html_path.read_text()
+    assert "Could not fetch Name bad" in admin_text(r)
     assert r.stats["sources"]["bad"]["ok"] is False
     assert r.stats["sources"]["good"]["ok"] is True
-    assert "1 source issue" in r.subject
 
 
 def test_all_failing_is_failed(tmp_path, store):
@@ -134,11 +134,10 @@ def test_silent_alert_after_threshold(tmp_path, store):
     r = go(tmp_path, [s], T0 + timedelta(days=13), store)
     assert r.alerts == []
     r = go(tmp_path, [s], T0 + timedelta(days=15), store)
-    assert r.items_new == 0
+    assert r.items_inserted == 0
     assert [(a.kind, a.source_id) for a in r.alerts] == [("silent", "good")]
     assert r.alerts[0].detail == "no new items for 15 days"
-    assert "gone quiet" in r.html_path.read_text()
-    assert "1 source issue" in r.subject
+    assert "Name good has gone quiet" in admin_text(r)
 
 
 def test_since_computation(tmp_path, store):
@@ -158,45 +157,46 @@ def test_since_computation(tmp_path, store):
     assert SEEN_SINCE["good"][2] == soon - timedelta(days=3) - timedelta(days=1)
 
 
-def test_snippet_never_rendered(tmp_path, store):
-    r = go(tmp_path, [src()], T0, store)
-    assert r.items_new == 2
-    assert MARKER not in r.html_path.read_text()
-    assert MARKER not in r.text_path.read_text()
-    assert MARKER not in r.subject
-    assert MARKER not in Path(tmp_path / "logs" / "runs.jsonl").read_text()
-
-
 def test_json_log_line(tmp_path, store):
     go(tmp_path, [src("bad", RaisingFetcher.type), src("good")], T0, store)
     go(tmp_path, [src("good")], T0 + timedelta(days=1), store)
     lines = (tmp_path / "logs" / "runs.jsonl").read_text().splitlines()
     assert len(lines) == 2
     rec = json.loads(lines[0])
-    for key in ("run_id", "started_at", "finished_at", "status", "dry_run", "stats",
-                "html_path", "text_path", "tokens", "cost_usd"):
+    for key in ("run_id", "started_at", "finished_at", "status", "dry_run", "mode", "stats", "delivery",
+                "admin", "out_dir", "tokens", "cost_usd", "models", "request_ids"):
         assert key in rec
+    for gone in ("profile_id", "subject", "html_path", "text_path", "send"):  # the single-profile digest's
+        assert gone not in rec
     assert rec["status"] == "partial"
-    assert rec["dry_run"] is True
+    assert rec["dry_run"] is True and rec["mode"] == "dry-run"
     assert rec["tokens"] is None and rec["cost_usd"] is None
-    assert rec["stats"]["items_new"] == 2
+    assert rec["stats"]["items_inserted"] == 2 and rec["delivery"] == rec["stats"]["delivery"]
+    assert rec["admin"]["status"] == "written" and rec["out_dir"].endswith(f"-r{rec['run_id']}")
     assert set(rec["stats"]["sources"]) == {"bad", "good"}
     assert set(rec["stats"]["sources"]["good"]) >= {"ok", "error", "found", "new", "duration_s"}
     assert json.loads(lines[1])["run_id"] == rec["run_id"] + 1
+    assert json.loads(lines[1])["out_dir"] is None  # nothing written
 
 
 def test_run_recorded_in_store(tmp_path, store):
     r = go(tmp_path, [src()], T0, store)
-    row = store._conn.execute("SELECT status, dry_run FROM runs WHERE id = ?", (r.run_id,)).fetchone()
-    assert (row["status"], row["dry_run"]) == ("ok", 1)
+    row = store._conn.execute("SELECT status, dry_run, mode FROM runs WHERE id = ?", (r.run_id,)).fetchone()
+    assert tuple(row) == ("ok", 1, "dry-run")
     assert store.source_health("good").last_ok_at == T0
-    assert [i.url for i in store.items_for_run(r.run_id)] and len(store.items_for_run(r.run_id)) == 2
+    assert len(store.items_for_run(r.run_id)) == 2
+    stats = json.loads(store._conn.execute("SELECT stats_json FROM runs WHERE id = ?", (r.run_id,)).fetchone()[0])
+    assert stats["delivery"]["send_day"] is True and stats["mode"] == "dry-run"
 
 
-def test_local_date_uses_timezone(tmp_path, store):
-    late = datetime(2026, 3, 1, 23, 30, tzinfo=UTC)  # already 2 Mar in Jerusalem
-    r = go(tmp_path, [src()], late, store)
-    assert r.html_path.name == f"digest-2026-03-02-r{r.run_id}.html"
+def test_argument_validation_runs_nothing(tmp_path, store):
+    with pytest.raises(ValueError, match="only allowed in dry-run"):
+        go(tmp_path, [src()], T0, store, mode="send", sender=OkSender(), admin_email=ADMIN)
+    with pytest.raises(ValueError, match="mode must be"):
+        go(tmp_path, [src()], T0, store, mode="nope")
+    with pytest.raises(ValueError, match="needs the taxonomy"):
+        go(tmp_path, [src()], T0, store, subscribers=LoadResult(()))
+    assert store._conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 0
 
 
 # ---------------------------------------------------------------- scripted fetcher
@@ -233,96 +233,6 @@ def ssrc(id_, **kw) -> SourceConfig:
     return src(id_, ScriptedFetcher.type, **kw)
 
 
-# ---------------------------------------------------------------- deliveries
-
-
-def test_crash_after_fetch_items_delivered_next_run(tmp_path, store, monkeypatch):
-    import digest.pipeline as pipeline
-
-    def broken_render(digest):
-        raise RuntimeError("template exploded")
-
-    with monkeypatch.context() as m:
-        m.setattr(pipeline, "render", broken_render)
-        r1 = go(tmp_path, [src()], T0, store)
-    assert r1.status == "failed"
-    assert r1.error == "RuntimeError: template exploded"
-    assert "template exploded" in r1.stats["error"]
-    assert r1.stats["items_inserted"] == 2 and r1.items_new == 0
-    assert not r1.html_path.exists() and not r1.text_path.exists()
-    rec = json.loads((tmp_path / "logs" / "runs.jsonl").read_text().splitlines()[0])
-    assert rec["status"] == "failed" and rec["html_path"] is None and rec["profile_id"] == "me"
-
-    # next run: the fetch finds nothing new, but the stored items are still undelivered
-    r2 = go(tmp_path, [src()], T0 + timedelta(hours=6), store)
-    assert r2.status == "ok" and r2.error is None
-    assert r2.stats["items_inserted"] == 0
-    assert r2.items_new == 2
-    html = r2.html_path.read_text()
-    assert "Article 1 from good" in html and "Article 2 from good" in html
-
-
-def test_write_failure_keeps_items_undelivered(tmp_path, store):
-    out_file = tmp_path / "out"
-    out_file.write_text("not a directory")  # mkdir/write fails
-    r1 = go(tmp_path, [src()], T0, store)
-    assert r1.status == "failed" and r1.error
-    assert len(store.undelivered_items("me", T0)) == 2
-    out_file.unlink()
-    r2 = go(tmp_path, [src()], T0 + timedelta(hours=1), store)
-    assert r2.items_new == 2 and r2.html_path.exists()
-    assert store.undelivered_items("me", T0) == []
-
-
-def test_delivered_items_not_repeated(tmp_path, store, scripted):
-    # run 1 delivers items 1, 2; run 2 the source returns 2, 3 -> only 3 is shown
-    scripted["s"] = [
-        FetchResult("s", [RawItem(f"https://example.com/s/{n}", f"Item {n}", "s", T0) for n in (1, 2)], True),
-        FetchResult("s", [RawItem(f"https://example.com/s/{n}", f"Item {n}", "s", T0) for n in (2, 3)], True),
-    ]
-    r1 = go(tmp_path, [ssrc("s")], T0, store)
-    assert r1.items_new == 2
-    r2 = go(tmp_path, [ssrc("s")], T0 + timedelta(days=1), store)
-    assert r2.items_new == 1
-    text = r2.text_path.read_text()
-    assert "Item 3" in text and "Item 2" not in text and "Item 1" not in text
-    # deliveries are per profile: another reader still gets everything
-    r3 = go(tmp_path, [ssrc("s")], T0 + timedelta(days=2), store, profile_id="other")
-    assert r3.items_new == 3
-
-
-@pytest.mark.parametrize("days_later, shown", [(6, 2), (8, 0)])
-def test_undelivered_items_capped_at_seven_days(tmp_path, store, monkeypatch, days_later, shown):
-    import digest.pipeline as pipeline
-
-    with monkeypatch.context() as m:
-        m.setattr(pipeline, "render", lambda d: 1 / 0)
-        assert go(tmp_path, [src()], T0, store).status == "failed"
-    assert pipeline.DELIVERY_MAX_AGE == timedelta(days=7)
-    r = go(tmp_path, [src()], T0 + timedelta(days=days_later), store)
-    assert r.items_new == shown
-
-
-def test_items_of_sources_not_in_this_run_use_source_names(tmp_path, store, monkeypatch):
-    import digest.pipeline as pipeline
-
-    with monkeypatch.context() as m:
-        m.setattr(pipeline, "render", lambda d: 1 / 0)
-        go(tmp_path, [src("other")], T0, store)
-    r = go(tmp_path, [src("good")], T0 + timedelta(hours=1), store, source_names={"other": "The Other One"})
-    assert r.items_new == 4
-    assert "The Other One" in r.html_path.read_text()
-
-
-def test_same_day_runs_get_separate_files(tmp_path, store):
-    r1 = go(tmp_path, [src()], T0, store)
-    r2 = go(tmp_path, [src()], T0 + timedelta(hours=2), store)
-    assert r1.html_path != r2.html_path and r1.text_path != r2.text_path
-    assert r2.html_path.name == f"digest-2026-03-01-r{r2.run_id}.html"
-    assert "Article 1 from good" in r1.html_path.read_text()  # not overwritten by the empty run 2
-    assert "Nothing new today" in r2.html_path.read_text()
-
-
 # ---------------------------------------------------------------- per-source window
 
 
@@ -352,10 +262,14 @@ def test_only_run_does_not_move_other_sources(tmp_path, store, scripted):
 
 def test_dry_runs_do_not_move_real_window(tmp_path, store, scripted):
     scripted["a"] = ["ok"]
-    real = dict(mode="send", sender=OkSender(), recipients=["me@example.com"])
-    go(tmp_path, [ssrc("a")], T0, store, **real)
+
+    def real(when):  # a collect-only send run
+        return go(tmp_path, [ssrc("a")], when, store, mode="send", sender=OkSender(), admin_email=ADMIN,
+                  enrichment=opts(FakeClient(one_topic(lambda it: 2))), deliver=False)
+
+    real(T0)
     go(tmp_path, [ssrc("a")], T0 + timedelta(days=3), store, mode="dry-run")
-    go(tmp_path, [ssrc("a")], T0 + timedelta(days=5), store, **real)
+    real(T0 + timedelta(days=5))
     assert SEEN_SINCE["a"][-1] == T0 - timedelta(days=1)
     # a dry run itself does see dry runs (a dry-run DB only has those)
     go(tmp_path, [ssrc("a")], T0 + timedelta(days=6), store, mode="dry-run")
@@ -381,8 +295,8 @@ def test_store_error_in_record_fetch_is_isolated_and_atomic(tmp_path, store, mon
     assert r.status == "partial"
     assert [(a.source_id, a.kind) for a in r.alerts] == [("bad", "failed")]
     assert "StoreError: RuntimeError: disk full" in r.alerts[0].detail
-    assert r.items_new == 2  # only "good" items; nothing of "bad" was kept
-    assert all(i.source_id == "good" for i in store.undelivered_items("other", T0))
+    assert r.items_inserted == 2  # only "good" items; nothing of "bad" was kept
+    assert {i.source_id for i in store.undelivered_items("other", T0)} == {"good"}
 
 
 def test_store_error_in_health_check_gives_failed_alert(tmp_path, store, monkeypatch):
@@ -398,7 +312,19 @@ def test_store_error_in_health_check_gives_failed_alert(tmp_path, store, monkeyp
     assert r.status == "partial"
     assert [(a.source_id, a.kind) for a in r.alerts] == [("bad", "failed")]
     assert "db locked" in r.alerts[0].detail
-    assert r.items_new == 4  # items of both sources were stored and are shown
+    assert r.items_inserted == 4  # items of both sources were stored
+
+
+def test_exception_while_collecting_fails_the_run_and_delivers_nothing(tmp_path, store, monkeypatch):
+    def boom(self, since, version):
+        raise RuntimeError("db gone")
+
+    monkeypatch.setattr(Store, "items_needing_enrichment", boom)
+    r = go(tmp_path, [src()], T0, store, enrichment=opts(FakeClient(one_topic(lambda it: 2))),
+           subscribers=LoadResult((reader("me"),)))
+    assert r.status == "failed" and r.error == "collecting failed: RuntimeError: db gone"
+    assert r.issues == [] and r.admin is None and r.items_inserted == 2
+    assert "db gone" in r.stats["error"]
 
 
 # ---------------------------------------------------------------- degraded
@@ -431,14 +357,12 @@ def test_degraded_source_end_to_end(tmp_path, store, monkeypatch):
     r = go(tmp_path, [source], datetime(2026, 9, 9, 6, 0, tzinfo=UTC), store)
 
     assert r.status == "ok"
-    assert r.items_new == 2
+    assert r.items_inserted == 2
     assert [(a.source_id, a.kind) for a in r.alerts] == [("sas-blogs", "degraded")]
     detail = "1 of 2 requests failed: https://blogs.sas.com/content/topic/analytics/"
     assert r.alerts[0].detail == detail
     assert r.stats["sources"]["sas-blogs"]["warnings"] == [detail]
-    assert f"SAS Blogs partly failed</strong>: {detail}" in r.html_path.read_text()
-    assert f"* SAS Blogs partly failed: {detail}" in " ".join(r.text_path.read_text().split())
-    assert "1 source issue" in r.subject
+    assert f"SAS Blogs partly failed: {detail}" in admin_text(r)
 
 
 # ---------------------------------------------------------------- quiet fallback
@@ -490,12 +414,11 @@ def run_day(tmp_path, store, day, source=None):
 def test_working_fallback_is_quiet_until_the_threshold(tmp_path, store, flaky):
     for day in range(1, 7):
         r = run_day(tmp_path, store, day)
-        assert r.status == "ok" and r.alerts == [], day
+        assert r.status == "ok" and r.alerts == [] and r.admin is None, day
         st = r.stats["sources"]["yt"]
         assert st["ok"] is True and st["fallback_used"] is True and st["warnings"] == []
         assert st["primary_failing_days"] == day
         assert "404" in st["primary_error"]
-        assert "source issue" not in r.subject and "partly failed" not in r.html_path.read_text()
     assert store.source_health("yt").consecutive_failures == 0  # the source itself is healthy
 
     r = run_day(tmp_path, store, 7)
@@ -505,7 +428,7 @@ def test_working_fallback_is_quiet_until_the_threshold(tmp_path, store, flaky):
                                          "test-pipeline-flaky-fallback fallback (last error: ")
     assert "404" in r.alerts[0].detail
     assert r.stats["sources"]["yt"]["primary_failing_days"] == 7
-    assert "1 source issue" in r.subject
+    assert "YT channel partly failed" in admin_text(r)
     # the line in the run log carries the same stats
     last = json.loads((tmp_path / "logs" / "runs.jsonl").read_text().splitlines()[-1])
     assert last["stats"]["sources"]["yt"]["fallback_used"] is True
@@ -556,7 +479,7 @@ def test_fallback_failure_is_failed(tmp_path, store, flaky):
 
 from fake_claude import FakeClient, request_items, text_resp, topic_scored  # noqa: E402
 
-from digest.pipeline import MAX_SHOWN, SCORING_HORIZON, EnrichOptions  # noqa: E402
+from digest.pipeline import SCORING_HORIZON, EnrichOptions  # noqa: E402
 from digest.store import Enrichment, Score, SharedEnrichment  # noqa: E402
 from digest.topics import OTHER_GROUP, Group, Taxonomy, Topic  # noqa: E402
 
@@ -591,6 +514,17 @@ def one_topic(score_fn, topic: str = "agent-frameworks", **kw):
     return topic_scored(lambda it: {topic: s} if (s := score_fn(it)) else {}, **kw)
 
 
+def reader(pid: str = "me", cadence: str = "daily", topics=("ai-agents",)) -> Subscriber:
+    """An existing reader is made by ``adopted``; a fresh one gets a welcome first."""
+    resolved, _ = TAXONOMY.resolve(topics)
+    return Subscriber(profile_id=pid, uid=f"uid-{pid}", email=f"{pid}@example.com", topics=resolved,
+                      choices=tuple(topics), cadence=cadence, created_at=datetime(2026, 1, 1, tzinfo=UTC))
+
+
+def readers(*subs) -> LoadResult:
+    return LoadResult(tuple(subs) or (reader(),))
+
+
 def many(n: int, source_id: str = "s") -> FetchResult:
     """n items; item k is published k hours after T0 (higher k = newer)."""
     return FetchResult(source_id, [
@@ -612,64 +546,22 @@ def titles(call) -> list[str]:
     return sorted(i["title"] for i in request_items(call))
 
 
-def test_cap_ten_best_first_ties_newest_and_no_carry_over(tmp_path, store, scripted):
-    scripted["s"] = [many(15), FetchResult("s", [], True)]
-    # items 1-3 score 3, 4-12 score 2, 13-14 score 1, 15 score 0
-    score = lambda it: 3 if num(it) <= 3 else 2 if num(it) <= 12 else 1 if num(it) <= 14 else 0
-    client = FakeClient(one_topic(score))
-    r = go(tmp_path, [ssrc("s")], T0 + timedelta(days=1), store, enrichment=opts(client))
-    assert len(client.calls) == 1
-    assert r.items_new == MAX_SHOWN == 10
-    en = r.stats["enrichment"]
-    assert (en["n_shown"], en["n_scored_zero"], en["n_beyond_cap"], en["n_unenriched"]) == (10, 1, 4, 0)
-    html = r.html_path.read_text()
-    # shown: the three 3s, then the seven newest 2s (12..6); not 5, 4 (older 2s), 13, 14 (1s), 15 (0)
-    shown = {k for k in range(1, 16) if f">Item {k}<" in html}
-    assert shown == {1, 2, 3, 12, 11, 10, 9, 8, 7, 6}
-    assert "Top picks" in html and html.index(">Item 3<") < html.index(">Item 12<")
-    assert "Why it matters:</span> Why Item 3" in html and "About Item 3." in html
-    assert "Descriptions written by Claude" in html
-    assert "1 item was found, but" not in html  # items were shown, so no "nothing new" text
-    # everything was considered: shown ones shown=1, the rest shown=0; nothing carried over
-    d = deliveries(store)
-    assert len(d) == 15
-    assert {k for k, v in d.items() if v == 1} == {str(k) for k in shown}
-    r2 = go(tmp_path, [ssrc("s")], T0 + timedelta(days=2), store, enrichment=opts(FakeClient(one_topic(score))))
-    assert r2.items_new == 0 and "Nothing new today" in r2.html_path.read_text()
-
-
-def test_score_zero_hidden_and_nothing_new(tmp_path, store, scripted):
-    scripted["s"] = [many(2)]
-    r = go(tmp_path, [ssrc("s")], T0 + timedelta(days=1), store, enrichment=opts(FakeClient(one_topic(lambda it: 0))))
-    html = r.html_path.read_text()
-    assert r.items_new == 0 and "nothing new" in r.subject
-    assert "Item 1" not in html and "2 items were found, but none looked worth your time" in html
-    assert deliveries(store) == {"1": 0, "2": 0}
-    assert r.status == "ok"
-
-
-def test_already_enriched_items_are_not_resent(tmp_path, store, scripted, monkeypatch):
-    import digest.pipeline as pipeline
-
+def test_already_enriched_items_are_not_resent(tmp_path, store, scripted):
     scripted["s"] = [many(3), FetchResult("s", [RawItem("https://example.com/s/9", "Item 9", "s", T0)], True)]
     c1 = FakeClient(one_topic(lambda it: 2))
-    with monkeypatch.context() as m:  # enrichment is saved, then composing crashes
-        m.setattr(pipeline, "render", lambda d: 1 / 0)
-        assert go(tmp_path, [ssrc("s")], T0, store, enrichment=opts(c1)).status == "failed"
+    assert go(tmp_path, [ssrc("s")], T0, store, enrichment=opts(c1)).status == "ok"
     assert len(c1.calls) == 1
     c2 = FakeClient(one_topic(lambda it: 3))
     r = go(tmp_path, [ssrc("s")], T0 + timedelta(hours=1), store, enrichment=opts(c2))
     assert [titles(c) for c in c2.calls] == [["Item 9"]]  # only the new one
-    assert r.items_new == 4
     en = r.stats["enrichment"]
-    assert (en["n_pending"], en["n_sent"], en["n_enriched"], en["n_cached"]) == (1, 1, 1, 3)
-    assert "About Item 1." in r.html_path.read_text()
+    assert (en["n_pending"], en["n_sent"], en["n_enriched"]) == (1, 1, 1)
 
 
 def test_second_run_without_new_items_makes_no_claude_call(tmp_path, store):
     c1 = FakeClient(one_topic(lambda it: 2))
     r1 = go(tmp_path, [src()], T0, store, enrichment=opts(c1))
-    assert len(c1.calls) == 1 and r1.stats["enrichment"]["n_sent"] == 2 and r1.items_new == 2
+    assert len(c1.calls) == 1 and r1.stats["enrichment"]["n_sent"] == 2
     c2 = FakeClient(one_topic(lambda it: 2))
     r2 = go(tmp_path, [src()], T0 + timedelta(days=1), store, enrichment=opts(c2))  # same 2 items fetched
     assert c2.calls == []
@@ -686,6 +578,7 @@ def test_debug_dir_keeps_the_scores(tmp_path, store, monkeypatch):
     rows = json.loads(dump.read_text())
     assert len(rows) == 2 and {r["source"] for r in rows} == {"Name good"}  # display name
     assert all(r["scores"] == {"agent-frameworks": 3} and r["group"] == "ai-agents" and r["reason"] for r in rows)
+
 
 def _store_items(store, at: datetime, *names: str) -> list[str]:
     """Store items s/<name>, first seen at ``at`` (as a fetch of a run then); returns their urls."""
@@ -715,8 +608,7 @@ def test_backlog_rescores_legacy_and_older_taxonomy_rows_once_within_the_horizon
     assert len(client.calls) == 1
     assert titles(client.calls[0]) == ["Item legacy", "Item new", "Item older"]
     en = r.stats["enrichment"]
-    assert (en["taxonomy_version"], en["n_pending"], en["n_sent"], en["n_enriched"], en["n_cached"]) == (2, 3, 3, 3, 0)
-    assert r.items_new == 1  # only "new" is recent enough for the digest; the rest was scored anyway
+    assert (en["taxonomy_version"], en["n_pending"], en["n_sent"], en["n_enriched"]) == (2, 3, 3, 3)
     got = store.get_shared([old, legacy, older, current, "https://example.com/s/new"], min_taxonomy_version=2)
     assert set(got) == {legacy, older, current, "https://example.com/s/new"}
     assert (got[legacy].group_id, got[legacy].scores, got[legacy].taxonomy_version) == (
@@ -731,13 +623,13 @@ def test_backlog_rescores_legacy_and_older_taxonomy_rows_once_within_the_horizon
 
 def test_scoring_is_not_tied_to_deliveries(tmp_path, store, scripted):
     scripted["s"] = [many(2), FetchResult("s", [], True)]
-    assert go(tmp_path, [ssrc("s")], T0, store).items_new == 2  # --no-enrich: shown unscored
-    assert deliveries(store) == {"1": 1, "2": 1}
+    r1 = go(tmp_path, [ssrc("s")], T0, store)  # --no-enrich
+    urls = [f"https://example.com/s/{k}" for k in (1, 2)]
+    store.mark_delivered("me", r1.run_id, urls, T0)
     client = FakeClient(one_topic(lambda it: 2))
     r = go(tmp_path, [ssrc("s")], T0 + timedelta(days=1), store, enrichment=opts(client))
-    assert [titles(c) for c in client.calls] == [["Item 1", "Item 2"]]  # already shown, still scored
-    assert r.items_new == 0 and r.stats["enrichment"]["n_enriched"] == 2 and r.status == "ok"
-    urls = [f"https://example.com/s/{k}" for k in (1, 2)]
+    assert [titles(c) for c in client.calls] == [["Item 1", "Item 2"]]  # already delivered, still scored
+    assert r.stats["enrichment"]["n_enriched"] == 2 and r.status == "ok"
     assert set(store.get_shared(urls, min_taxonomy_version=TAXONOMY.version)) == set(urls)
 
 
@@ -748,167 +640,116 @@ def test_save_failure_still_uses_the_results(tmp_path, store, scripted, monkeypa
     scripted["s"] = [many(2)]
     monkeypatch.setattr(Store, "save_shared_enrichment", broken)
     with caplog.at_level("ERROR"):
-        r = go(tmp_path, [ssrc("s")], T0 + timedelta(days=1), store, enrichment=opts(FakeClient(one_topic(lambda it: 2))))
+        r = go(tmp_path, [ssrc("s")], T0, store, enrichment=opts(FakeClient(one_topic(lambda it: 2))),
+               subscribers=readers())
     assert r.stats["enrichment"]["save_error"] == "RuntimeError: disk full"
     assert "saving the shared enrichment failed" in caplog.text
-    assert r.status == "ok" and r.items_new == 2 and "About Item 2." in r.html_path.read_text()
+    (issue,) = r.issues  # the welcome still uses this run's results
+    assert (issue.status, issue.n_shown) == ("dry-run", 2) and "About Item 2." in issue.html_path.read_text()
     assert store.get_shared([f"https://example.com/s/{k}" for k in (1, 2)]) == {}
+    (alert,) = r.alerts
+    assert alert.kind == "enrichment" and "Saving Claude's results failed" in alert.detail
+    assert r.status == "ok"
 
 
-def test_api_failure_still_writes_digest_and_items_get_enriched_next_run(tmp_path, store, scripted):
+def test_api_failure_alerts_the_admin_and_items_get_scored_next_run(tmp_path, store, scripted):
     scripted["s"] = [many(12), FetchResult("s", [], True)]
     bad = FakeClient(ConnectionError("network down"))
-    r1 = go(tmp_path, [ssrc("s")], T0 + timedelta(days=1), store, enrichment=opts(bad))
-    assert r1.error is None and r1.html_path.exists()
-    assert r1.status == "partial"
-    assert r1.items_new == 10  # unenriched items are still shown, capped
+    r1 = go(tmp_path, [ssrc("s")], T0, store, enrichment=opts(bad), subscribers=readers())
+    assert r1.error is None and r1.status == "partial"
     alert = [a for a in r1.alerts if a.kind == "enrichment"]
     assert len(alert) == 1 and alert[0].source_id == "claude" and alert[0].source_name == "Claude summaries"
     assert alert[0].detail.startswith("Summaries unavailable for 12 items: Claude API error")
-    html = r1.html_path.read_text()
-    assert "Claude summaries" in html and "network down" in html
-    assert "Not summarized by Claude" in html and "Why it matters" not in html
-    assert ">Item 12<" in html and ">Item 2<" not in html  # newest first
-    assert deliveries(store) == {}  # nothing delivered: tomorrow they get enriched
+    assert "network down" in admin_text(r1)
+    assert [(i.status, i.n_shown) for i in r1.issues] == [("waiting", 0)]  # unscored items are never shown
+    assert deliveries(store) == {} and store.issues() == []
 
     good = FakeClient(one_topic(lambda it: 2))
-    r2 = go(tmp_path, [ssrc("s")], T0 + timedelta(days=2), store, enrichment=opts(good))
+    r2 = go(tmp_path, [ssrc("s")], T0 + timedelta(hours=2), store, enrichment=opts(good), subscribers=readers())
     assert len(request_items(good.calls[0])) == 12
-    assert r2.status == "ok" and r2.items_new == 10
-    assert not [a for a in r2.alerts if a.kind == "enrichment"]
-    assert "About Item 12." in r2.html_path.read_text()
-    assert len(deliveries(store)) == 12
+    assert r2.status == "ok" and not r2.alerts
+    (issue,) = r2.issues
+    assert (issue.kind, issue.status, issue.n_shown) == ("welcome", "dry-run", 3)  # welcome per-source cap
+    assert "About Item 12." in issue.html_path.read_text()
+    assert len(deliveries(store)) == 12  # 3 shown, the other 9 cut by the per-source cap (shown=0)
 
 
-def test_partial_enrichment_unenriched_after_scored(tmp_path, store, scripted):
+def test_partial_enrichment_shows_only_the_scored_items(tmp_path, store, scripted):
     scripted["s"] = [many(3)]
 
     def only_item_1(kwargs):  # items 2 and 3 are missing from the response
         i1 = next(it["id"] for it in request_items(kwargs) if it["title"] == "Item 1")
         return text_resp({"results": [{"id": i1, "description": "D1", "group": "ai-agents", "reason": "R1",
-                                       "scores": [{"topic": "sas-ram", "score": 1}]}]})
+                                       "scores": [{"topic": "sas-ram", "score": 2}]}]})
 
-    r = go(tmp_path, [ssrc("s")], T0 + timedelta(days=1), store, enrichment=opts(FakeClient(only_item_1)))
-    html = r.html_path.read_text()
-    assert r.items_new == 3
-    assert html.index(">Item 1<") < html.index("Not yet summarized") < html.index(">Item 3<") < html.index(">Item 2<")
-    assert "Descriptions written by Claude where available" in html
+    r = go(tmp_path, [ssrc("s")], T0, store, enrichment=opts(FakeClient(only_item_1)), subscribers=readers())
+    (issue,) = r.issues
+    assert issue.n_shown == 1 and ">Item 1<" in issue.html_path.read_text()
     assert deliveries(store) == {"1": 1}
     assert [a.detail for a in r.alerts if a.kind == "enrichment"] == [
         "Summaries unavailable for 2 items: no valid result for 2 item(s)"]
+    assert r.status == "partial"
 
 
 def test_missing_client_gives_alert_and_no_delivery(tmp_path, store, scripted):
     scripted["s"] = [many(2)]
     o = EnrichOptions(TAXONOMY, None, unavailable_reason="ANTHROPIC_API_KEY is not set")
-    r = go(tmp_path, [ssrc("s")], T0 + timedelta(days=1), store, enrichment=o)
-    assert r.items_new == 2 and r.status == "partial"
+    r = go(tmp_path, [ssrc("s")], T0, store, enrichment=o, subscribers=readers())
+    assert r.status == "partial"
     assert [a.detail for a in r.alerts] == ["Summaries unavailable for 2 items: ANTHROPIC_API_KEY is not set"]
-    assert deliveries(store) == {}
+    assert [i.status for i in r.issues] == ["waiting"] and deliveries(store) == {}
     en = r.stats["enrichment"]
     assert en["tokens"] is None and en["calls"] == [] and (en["n_pending"], en["n_sent"]) == (2, 0)
 
 
 def test_stats_and_log_contain_tokens_cost_models_request_ids(tmp_path, store, scripted):
     scripted["s"] = [many(2)]
-    r = go(tmp_path, [ssrc("s")], T0 + timedelta(days=1), store, enrichment=opts(FakeClient(one_topic(lambda it: 2))))
+    r = go(tmp_path, [ssrc("s")], T0, store, enrichment=opts(FakeClient(one_topic(lambda it: 2))))
     en = r.stats["enrichment"]
     assert en["tokens"] == {"input": 1000, "output": 500, "cache_creation": 0, "cache_read": 0}
     assert en["cost_usd"] == pytest.approx(0.00035)
     assert en["models"] == ["claude-haiku-5-5"] and en["request_ids"] == ["req_test"]
     assert en["calls"][0]["stop_reason"] == "end_turn" and en["calls"][0]["duration_s"] >= 0
-    assert set(en) >= {"model", "fallback_model", "taxonomy_version", "n_pending", "n_cached", "n_sent",
+    assert set(en) >= {"model", "fallback_model", "taxonomy_version", "n_pending", "n_sent",
                        "n_enriched", "calls", "models", "request_ids", "tokens", "cost_usd", "error"}
-    assert "save_error" not in en  # only there when saving failed
+    assert "save_error" not in en and "n_cached" not in en  # n_cached was the single-profile digest's
     rec = json.loads((tmp_path / "logs" / "runs.jsonl").read_text().splitlines()[-1])
     assert rec["tokens"] == en["tokens"] and rec["cost_usd"] == pytest.approx(0.00035)
     assert rec["models"] == ["claude-haiku-5-5"] and rec["request_ids"] == ["req_test"]
-    assert rec["stats"]["enrichment"]["n_shown"] == 2 and rec["stats"]["enrichment"]["taxonomy_version"] == 2
+    assert rec["stats"]["enrichment"]["taxonomy_version"] == 2
     stored = json.loads(store._conn.execute("SELECT stats_json FROM runs WHERE id = ?", (r.run_id,)).fetchone()[0])
     assert stored["enrichment"]["cost_usd"] == pytest.approx(0.00035)
 
 
-def test_snippet_goes_to_claude_but_never_to_the_digest_or_log(tmp_path, store):
+def test_snippet_goes_to_claude_but_never_to_issues_admin_or_log(tmp_path, store):
     client = FakeClient(one_topic(lambda it: 2))
-    r = go(tmp_path, [src()], T0, store, enrichment=opts(client))
+    r = go(tmp_path, [src(), src("bad", RaisingFetcher.type)], T0, store, enrichment=opts(client),
+           subscribers=readers())
     assert MARKER in client.calls[0]["messages"][0]["content"]
-    assert MARKER not in r.html_path.read_text() and MARKER not in r.text_path.read_text()
+    (issue,) = r.issues
+    assert issue.n_shown == 2 and r.admin["status"] == "written"
+    files = list(r.out_dir.iterdir())
+    assert len(files) == 4  # me-welcome.html/.txt, admin.html/.txt
+    for f in files:
+        assert MARKER not in f.read_text(), f
+    assert MARKER not in issue.subject
     assert MARKER not in (tmp_path / "logs" / "runs.jsonl").read_text()
 
 
-def test_no_enrich_keeps_m2_behaviour(tmp_path, store, scripted):
+def test_no_enrich_scores_nothing_and_shows_nothing_unscored(tmp_path, store, scripted):
     scripted["s"] = [many(12)]
-    r = go(tmp_path, [ssrc("s")], T0 + timedelta(days=1), store)
-    assert r.items_new == 12  # no cap without Claude
-    assert "enrichment" not in r.stats
-    assert len(deliveries(store)) == 12 and set(deliveries(store).values()) == {1}
+    r = go(tmp_path, [ssrc("s")], T0, store, taxonomy=TAXONOMY, subscribers=readers())
+    assert "enrichment" not in r.stats and r.alerts == []
+    assert [i.status for i in r.issues] == ["waiting"] and deliveries(store) == {}
 
 
-# ---------------------------------------------------------------- single-profile view (until M7.2)
-
-
-def test_profile_view_rules():
-    from digest.pipeline import _profile_view
-
-    def view(scores, group="ai-agents", label="AI agents"):
-        v = _profile_view(SharedEnrichment("u", "D", group, label, "R", scores, "m", T0, 2), TAXONOMY)
-        assert (v.description, v.reason) == ("D", "R")
-        return v.score, v.topic
-
-    assert view({"mlops": 3, "sas-ram": 1}) == (3, "ML & MLOps")  # the best sub-topic, not Claude's group
-    assert view({"sas-ram": 2, "mlops": 2}, "ml") == (2, "ML & MLOps")  # tie: Claude's group is among them
-    assert view({"mlops": 2, "sas-ram": 2}, OTHER_GROUP, "Other") == (2, "AI agents")  # else taxonomy order
-    assert view({"agent-frameworks": 1, "sas-ram": 1}, "ml") == (1, "AI agents")
-    assert view({}, OTHER_GROUP, "Other") == (0, "Other")  # no sub-topic: score 0, its stored group
-    assert view({}, "ml", "Old ML label") == (0, "ML & MLOps")  # a known group gets today's label
-    assert view({}, "retired-group", "Old label") == (0, "Old label")
-    assert view({"gone": 3, "mlops": 1}) == (1, "ML & MLOps")  # sub-topics no longer in topics.yaml: ignored
-    assert view({"gone": 3}, OTHER_GROUP, "Other") == (0, "Other")
-
-
-def test_profile_view_in_the_digest(tmp_path, store, scripted, monkeypatch):
-    import digest.pipeline as pipeline
-
-    scripted["s"] = [many(4)]
-    answers = {
-        1: ({"mlops": 3, "sas-ram": 1}, "ai-agents"),
-        2: ({"sas-ram": 2, "mlops": 2}, "ml"),
-        3: ({"mlops": 2, "sas-ram": 2}, OTHER_GROUP),
-        4: ({}, OTHER_GROUP),  # relevant to nobody: hidden, but marked delivered
-    }
-    client = FakeClient(topic_scored(lambda it: answers[num(it)][0], group=lambda it: answers[num(it)][1]))
-    digests = []
-    real_render = pipeline.render
-    monkeypatch.setattr(pipeline, "render", lambda d: (digests.append(d), real_render(d))[1])
-    r = go(tmp_path, [ssrc("s")], T0 + timedelta(days=1), store, enrichment=opts(client))
-    (digest,) = digests
-    assert {it.title: (it.score, it.topic, it.description, it.reason) for it in digest.items} == {
-        f"Item {k}": (score, topic, f"About Item {k}.", f"Why Item {k}")
-        for k, score, topic in ((1, 3, "ML & MLOps"), (2, 2, "ML & MLOps"), (3, 2, "AI agents"), (4, 0, "Other"))
-    }
-    assert r.items_new == 3 and deliveries(store) == {"1": 1, "2": 1, "3": 1, "4": 0}
-    html = r.html_path.read_text()
-    assert ">Item 4<" not in html
-    assert html.index("Top picks") < html.index(">Item 1<") < html.index(">Item 3<") < html.index(">Item 2<")
-    # the stored row keeps Claude's own primary group
-    assert store.get_shared(["https://example.com/s/3"])["https://example.com/s/3"].group_id == OTHER_GROUP
-
-
-def test_other_group_label_is_composes_catch_all_and_goes_last():
-    from digest.compose import render
-    from digest.models import Digest, DigestItem
-    from digest.pipeline import _group_label
-    from digest.topics import load_taxonomy
-
-    taxonomy = load_taxonomy(REPO / "topics.yaml")
-    assert taxonomy.groups[-1].id == OTHER_GROUP and _group_label(taxonomy, OTHER_GROUP) == "Other"
-    # compose puts its catch-all "Other" last whatever its scores and size
-    other = [DigestItem(f"Other {n}", f"https://example.com/o/{n}", "s", "S", T0, topic=_group_label(taxonomy, OTHER_GROUP),
-                        score=2, reason="R", description="D") for n in (1, 2)]
-    agents = DigestItem("Agents 1", "https://example.com/a/1", "s", "S", T0,
-                        topic=_group_label(taxonomy, "ai-agents"), score=1, reason="R", description="D")
-    html, _ = render(Digest(T0.date(), [*other, agents], [], 1, True))
-    assert html.index(">Agents 1<") < html.index(">Other 1<")
+def test_local_date_names_the_out_dir(tmp_path, store):
+    late = datetime(2026, 3, 1, 23, 30, tzinfo=UTC)  # already Mon 2 Mar in Jerusalem
+    r = go(tmp_path, [src()], late, store, enrichment=opts(FakeClient(one_topic(lambda it: 2))),
+           subscribers=readers())
+    assert r.out_dir == tmp_path / "out" / f"2026-03-02-r{r.run_id}"
+    assert r.issues[0].html_path == r.out_dir / "me-welcome.html"
+    assert r.issues[0].period_key == "d:2026-03-02"
 
 
 # ---------------------------------------------------------------- Claude usage rows
@@ -984,14 +825,19 @@ def test_no_pending_items_or_no_enrich_records_no_calls(tmp_path, store, scripte
     assert (r.stats["enrichment"]["n_pending"], r.stats["enrichment"]["error"]) == (2, "no key")
 
 
-def test_calls_recorded_even_if_composing_fails(tmp_path, store, scripted, monkeypatch):
+def test_calls_recorded_even_if_delivering_fails(tmp_path, store, scripted, monkeypatch):
     import digest.pipeline as pipeline
 
+    def boom(*a, **k):
+        raise RuntimeError("template exploded")
+
     scripted["a"] = [many(2, "a")]
-    monkeypatch.setattr(pipeline, "render", lambda d: 1 / 0)
-    r = go(tmp_path, [ssrc("a")], T0 + timedelta(days=1), store, enrichment=opts(FakeClient(one_topic(lambda it: 2))))
-    assert r.status == "failed"
+    monkeypatch.setattr(pipeline, "deliver_all", boom)
+    r = go(tmp_path, [ssrc("a")], T0 + timedelta(days=1), store,
+           enrichment=opts(FakeClient(one_topic(lambda it: 2))), subscribers=readers())
+    assert r.status == "failed" and r.error == "delivery failed: RuntimeError: template exploded"
     assert [c["run_id"] for c in claude_calls(store)] == [r.run_id]
+    assert r.admin["status"] == "written"  # the admin still hears about it
 
 
 def test_recording_usage_failure_never_fails_the_run(tmp_path, store, scripted, monkeypatch, caplog):
@@ -1003,6 +849,6 @@ def test_recording_usage_failure_never_fails_the_run(tmp_path, store, scripted, 
     monkeypatch.setattr(Store, "record_claude_calls", broken)
     with caplog.at_level("ERROR"):
         r = go(tmp_path, [ssrc("a")], T0 + timedelta(days=1), store,
-               enrichment=opts(FakeClient(one_topic(lambda it: 2))))
-    assert r.status == "ok" and r.items_new == 2 and r.error is None
+               enrichment=opts(FakeClient(one_topic(lambda it: 2))), subscribers=readers())
+    assert r.status == "ok" and r.error is None and r.issues[0].n_shown == 2
     assert "recording Claude usage of run" in caplog.text
