@@ -1,0 +1,60 @@
+//! Template for web/firestore.rules. scripts/build_web.py fills the placeholders in double braces
+//! (the company email domain from web/site.yaml, the allowed topic ids from topics.yaml) and drops
+//! these //! lines. Edit this template, never web/firestore.rules, then run
+//! `uv run python scripts/build_web.py`. Tests: web/test/rules.test.mjs (`npm run test:rules` in web/).
+{{HEADER}}
+rules_version = '2';
+
+// Subscriptions to the SAS news digest: one document per employee, subscribers/{uid}, created once
+// by the subscription page (web/public/). The digest reads them with a service account, which these
+// rules do not apply to. Changing topics or cadence and unsubscribing are done by the admin in the
+// Firebase console, so a client may only read its own document and create it: no update, delete
+// or list. Everything else in the database is denied.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Signed in (email link) with a verified company address, acting on its own document.
+    // lower(): the domain check ignores case; the stored email must still equal the token's.
+    function isCompanyUser(uid) {
+      return request.auth != null
+        && request.auth.uid == uid
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.lower().matches({{DOMAIN_REGEX}});
+    }
+
+    // Every id a subscriber may store: subscribable group ids, all sub-topic ids and retired ids
+    // (sorted; generated from topics.yaml).
+    function allowedTopicIds() {
+      return [
+        {{ALLOWED_IDS}}
+      ];
+    }
+
+    // The document the page writes: exactly these fields, the signed-in address, a known cadence,
+    // 1-40 distinct known topic ids, the server's timestamp and active == true.
+    function isValidNewSubscription(sub) {
+      return sub.keys().hasAll(['email', 'topics', 'cadence', 'created_at', 'active'])
+        && sub.keys().hasOnly(['email', 'topics', 'cadence', 'created_at', 'active'])
+        && sub.email == request.auth.token.email
+        && sub.cadence in ['daily', 'weekly', 'monthly']
+        && sub.topics is list
+        && sub.topics.size() >= 1
+        && sub.topics.size() <= 40
+        && sub.topics.toSet().size() == sub.topics.size()
+        && sub.topics.toSet().hasOnly(allowedTopicIds())
+        && sub.created_at == request.time
+        && sub.active == true;
+    }
+
+    match /subscribers/{uid} {
+      allow get: if isCompanyUser(uid);
+      allow create: if isCompanyUser(uid) && isValidNewSubscription(request.resource.data);
+      // No update, delete or list.
+    }
+
+    // Default deny for every other path.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
