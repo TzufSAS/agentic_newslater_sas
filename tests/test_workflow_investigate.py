@@ -4,6 +4,7 @@ The agent's safety rests on these settings, not on its instructions, so they are
 A few step scripts are also run with bash on fake inputs (the mode check, the has_errors count,
 the sources check).
 """
+import json
 import os
 import re
 import shutil
@@ -344,3 +345,27 @@ def test_subprocess_isolation_is_installed_before_the_agent(jobs):
     assert names.index("Install subprocess isolation") < names.index("Investigate")
     run = _step(jobs["investigate"], "Install subprocess isolation")["run"]
     assert "bubblewrap" in run and "apparmor_restrict_unprivileged_userns=0" in run
+
+
+@needs_bash
+@pytest.mark.skipif(shutil.which("jq") is None, reason="needs jq")
+def test_a_failed_agent_says_why_without_the_transcript(jobs, tmp_path):
+    """Only the final result's summary line and the head of its text reach the log."""
+    names = [s.get("name") for s in jobs["investigate"]["steps"]]
+    assert names.index("Investigate") < names.index("Why the agent stopped") < names.index("Collect the investigation")
+    step = _step(jobs["investigate"], "Why the agent stopped")
+    assert step["if"] == "always() && steps.investigate.outcome == 'failure'"
+    transcript = [
+        {"type": "system", "subtype": "init"},
+        {"type": "user", "message": "PAGE CONTENT THAT MUST NOT BE PRINTED"},
+        {"type": "result", "subtype": "success", "is_error": True, "num_turns": 1, "total_cost_usd": 0,
+         "result": "Invalid API key " + "x" * 1000},
+    ]
+    exec_file = tmp_path / "exec.json"
+    exec_file.write_text(json.dumps(transcript))
+    proc = _run_step(step["run"], {"EXECUTION_FILE": str(exec_file), "RUNNER_TEMP": str(tmp_path)}, tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    lines = proc.stdout.splitlines()
+    assert lines[0] == "subtype=success is_error=true turns=1 cost_usd=0"
+    assert lines[1].startswith("Invalid API key") and len(lines[1]) == 500
+    assert "PAGE CONTENT" not in proc.stdout

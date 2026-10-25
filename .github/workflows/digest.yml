@@ -562,6 +562,7 @@ jobs:
       # action also turns it on when debug logging is enabled, so don't re-run this job with
       # debug logging.
       - name: Investigate
+        id: investigate
         uses: anthropics/claude-code-action@v1
         env:
           # Strips the Anthropic key (and other credentials) from the environment of the
@@ -579,6 +580,28 @@ jobs:
             --max-turns 60
             --allowedTools "${{ steps.mode.outputs.allowed }}"
             --disallowedTools "${{ steps.mode.outputs.denied }}"
+
+      # The action hides the agent's output (see above), so a failed run would not say why. Print
+      # only the final result: its subtype, turns, cost and the first 500 characters of its text
+      # (e.g. an API error: an invalid key, no credit). Never the transcript: it quotes fetched pages.
+      - name: Why the agent stopped
+        if: always() && steps.investigate.outcome == 'failure'
+        env:
+          EXECUTION_FILE: ${{ steps.investigate.outputs.execution_file }}
+        run: |
+          set -euo pipefail
+          file="${EXECUTION_FILE:-$RUNNER_TEMP/claude-execution-output.json}"
+          if [ ! -s "$file" ]; then
+            echo "::warning::The agent left no execution file."
+            exit 0
+          fi
+          if ! jq -r '
+            [.[]? | select(.type? == "result")] | last // {}
+            | "subtype=\(.subtype // "?") is_error=\(.is_error // "?") turns=\(.num_turns // "?") cost_usd=\(.total_cost_usd // "?")",
+              ((.result // (.errors // [] | join("; ")) // "") | tostring | .[0:500])
+          ' "$file"; then
+            echo "::warning::Could not read the agent's execution file."
+          fi
 
       # Runs even if the agent failed or ran out of turns: whatever it finished is still worth
       # publishing (the publish script validates each entry on its own).
