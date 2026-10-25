@@ -1,5 +1,7 @@
 """Command line: ``python -m digest run [--dry-run | --preview --as ID] [--if-due] [--subscribers SPEC]``,
-and ``python -m digest subscribers`` (the admin's subscriber list, see digest.admin_cmd).
+``python -m digest subscribers`` (the admin's subscriber list, see digest.admin_cmd) and
+``python -m digest fetch`` (run sources' fetchers once, read-only, to reproduce an error; see
+digest.fetch_cmd).
 
 One run collects (fetch every source, store new items, one shared Claude scoring call), then
 delivers per subscriber (see digest.pipeline and digest.deliver). Local time is Asia/Jerusalem.
@@ -13,13 +15,18 @@ Modes:
     day before 12:00: load the subscribers; if any is due (or they could not be read) deliver,
     else collect only, or skip if today was already collected.
   * ``--dry-run``: files only (default DB ``data/dry-run.db``); records issues only in a
-    dry-run DB. Without ``--subscribers`` it only collects.
+    dry-run DB. Without ``--subscribers`` it only collects. It also sets DIGEST_DRY_RUN=1 in
+    the process, so the sender refuses even if something tried to build one.
   * ``--preview --as ID``: one subscriber's issue (ID = profile_id, uid or email), as if it were
     due now, emailed to ADMIN_EMAIL only with a "[Preview] " subject; records only that send.
 
 Config: ``--sources`` (sources.yaml), ``--topics`` (topics.yaml: the taxonomy Claude scores
 items against), ``--subscribers file:<path> | firestore`` (default: $DIGEST_SUBSCRIBERS; send
 and preview need one). A bad file or flag combination exits 2.
+
+``--errors-json PATH``: write the run's source error records (digest.diagnostics, the
+investigator's input) to PATH, whenever the run gets past its configuration checks: after the
+run, and with ``errors: []`` (``run_id: null``) when ``--if-due`` skips or a preview stops early.
 
 Reads ``.env`` at startup (ANTHROPIC_API_KEY, DIGEST_MODEL, DIGEST_FALLBACK_MODEL, LOG_LEVEL,
 SMTP_SERVER, SMTP_PORT, EMAIL_USERNAME, EMAIL_PASSWORD, ADMIN_EMAIL, DIGEST_SUBSCRIBERS,
@@ -39,12 +46,13 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from digest import admin_cmd, schedule
+from digest import admin_cmd, fetch_cmd, schedule
 from digest.deliver import due_spec, find_subscriber
+from digest.diagnostics import write_errors_json
 from digest.enrich import DEFAULT_FALLBACK_MODEL, DEFAULT_MODEL
 from digest.pipeline import DEFAULT_LOG_PATH, EnrichOptions, RunReport, run_digest
 from digest.registry import load_registry
-from digest.send import SendConfigError, SmtpSender, admin_email_from_env
+from digest.send import DRY_RUN_ENV_VAR, SendConfigError, SmtpSender, admin_email_from_env
 from digest.store import Store
 from digest.subscribers import FileSubscribers, LoadResult, SubscriberSource
 from digest.topics import DEFAULT_TOPICS_PATH, Taxonomy, load_taxonomy
@@ -92,7 +100,10 @@ def build_parser() -> argparse.ArgumentParser:
                      help=f"Claude model for the enrichment call (default: $DIGEST_MODEL or {DEFAULT_MODEL})")
     run.add_argument("--no-enrich", action="store_true",
                      help="with --dry-run only: skip the Claude call (unscored items are not shown)")
+    run.add_argument("--errors-json", default=None, metavar="PATH",
+                     help="write the run's source error records (failed / degraded) to PATH as JSON")
     admin_cmd.add_parser(sub)
+    fetch_cmd.add_parser(sub)
     return p
 
 
@@ -236,9 +247,24 @@ def _check_flags(args: argparse.Namespace, mode: str) -> None:
         raise ConfigError("--no-enrich only works with --dry-run (a real send needs scored items)")
 
 
+def _write_errors(args: argparse.Namespace, run_id: int | None, mode: str, errors: list) -> None:
+    """--errors-json. A failure to write it is reported but does not change the run's exit code."""
+    if not args.errors_json:
+        return
+    try:
+        path = write_errors_json(args.errors_json, run_id=run_id, mode=mode, errors=errors)
+    except OSError as e:
+        print(f"warning: could not write --errors-json {args.errors_json}: {e}", file=sys.stderr)
+    else:
+        print(f"Errors:   {len(errors)} source error record(s) in {path}")
+
+
 def _run(args: argparse.Namespace) -> int:
     started = time_mod.monotonic()
     mode = _mode(args)
+    if mode == "dry-run":
+        # Fail-safe: nothing in a dry run sends email; with this set the sender refuses as well.
+        os.environ[DRY_RUN_ENV_VAR] = "1"
     try:
         _check_flags(args, mode)
         deadline = _deadline(started)
@@ -304,6 +330,7 @@ def _run(args: argparse.Namespace) -> int:
             if reason is not None:
                 log.info("not due, skipping: %s", reason)
                 print(f"Skipped:  {reason}")
+                _write_errors(args, None, mode, [])
                 return 0
         elif mode == "send":
             deliver = schedule.is_send_day(local_today)
@@ -315,9 +342,11 @@ def _run(args: argparse.Namespace) -> int:
             loaded = load_subscribers(source, taxonomy)
             if loaded.error:
                 print(f"error: could not read the subscribers: {loaded.error}", file=sys.stderr)
+                _write_errors(args, None, mode, [])
                 return 1
             if find_subscriber(loaded.subscribers, args.preview_as) is None:
                 print("error: no subscriber matches --as (give a profile_id, uid or email)", file=sys.stderr)
+                _write_errors(args, None, mode, [])
                 return 1
         else:  # dry-run
             if source is None:
@@ -339,6 +368,7 @@ def _run(args: argparse.Namespace) -> int:
         db_kind = store.db_kind
 
     _print_report(report, mode, db_path, db_kind)
+    _write_errors(args, report.run_id, mode, report.errors)
     return 1 if report.status == "failed" else 0
 
 
@@ -449,4 +479,6 @@ def main(argv: list[str] | None = None) -> int:
         return _run(args)
     if args.command == "subscribers":
         return admin_cmd.run(args)
+    if args.command == "fetch":
+        return fetch_cmd.run(args)
     return 2

@@ -2,12 +2,13 @@
 import base64
 import email
 import logging
+import os
 import smtplib
 from email import policy
 
 import pytest
 
-from digest.send import SendConfigError, SendError, SmtpSender, admin_email_from_env
+from digest.send import DRY_RUN_ENV_VAR, SendConfigError, SendError, SmtpSender, admin_email_from_env, sending_disabled
 
 PASSWORD = "s3cret-Pa55word!"
 USER = "digest@example.com"
@@ -466,3 +467,102 @@ def test_send_error_keeps_the_rest_of_the_text():
     with pytest.raises(SendError) as ei:
         s.send(SUBJECT, "h", "t", ["a@example.com"])
     assert str(ei.value).startswith("SMTPDataError: (554, b'rejected by policy for <recipient>')")
+
+
+# -- DIGEST_DRY_RUN: the kill switch ------------------------------------------------
+
+
+@pytest.mark.parametrize("value", ["1", "true", "TRUE", " yes ", "on", "dry"])
+def test_from_env_refuses_when_dry_run_is_set(value):
+    with pytest.raises(SendConfigError, match="DIGEST_DRY_RUN") as ei:
+        SmtpSender.from_env({**ENV, "DIGEST_DRY_RUN": value})
+    assert str(ei.value) == "DIGEST_DRY_RUN is set: sending email is disabled"
+    assert PASSWORD not in str(ei.value) and USER not in str(ei.value)
+
+
+def test_from_env_checks_the_switch_before_reading_any_credential():
+    # no credentials at all: the refusal is still about the switch, not about a missing variable
+    with pytest.raises(SendConfigError, match="^DIGEST_DRY_RUN is set"):
+        SmtpSender.from_env({"DIGEST_DRY_RUN": "1"})
+
+
+@pytest.mark.parametrize("value", ["", "  ", "0", "false", "False", "no", "OFF"])
+def test_from_env_does_not_refuse_when_dry_run_is_falsy(value):
+    s = SmtpSender.from_env({**ENV, "DIGEST_DRY_RUN": value})
+    assert (s.server, s.port, s.username) == ("smtp.office365.com", 587, USER)
+
+
+def test_sending_disabled_reads_the_real_environment_by_default(monkeypatch):
+    assert DRY_RUN_ENV_VAR == "DIGEST_DRY_RUN"
+    assert not sending_disabled()
+    monkeypatch.setenv("DIGEST_DRY_RUN", "1")
+    assert sending_disabled()
+    monkeypatch.setenv("DIGEST_DRY_RUN", "off")
+    assert not sending_disabled()
+    assert sending_disabled({"DIGEST_DRY_RUN": "yes"}) and not sending_disabled({})
+
+
+def _tripwire_sender():
+    calls = []
+
+    def make(host, port, timeout=None):
+        calls.append((host, port))
+        raise AssertionError("the SMTP factory must not be called while sending is disabled")
+
+    return SmtpSender("smtp.office365.com", 587, USER, PASSWORD, smtp_factory=make), calls
+
+
+@pytest.mark.parametrize("mode", ["one-shot", "session"])
+def test_sender_built_before_the_flag_refuses_to_send_once_it_is_set(monkeypatch, mode):
+    s, calls = _tripwire_sender()  # made while the switch was off
+    monkeypatch.setenv("DIGEST_DRY_RUN", "1")
+    monkeypatch.setattr(s, "build_message", lambda *a, **k: pytest.fail("no message may be built"))
+    with pytest.raises(SendError, match="^sending is disabled: DIGEST_DRY_RUN is set$") as ei:
+        if mode == "session":
+            with s.session() as sess:
+                sess.send(SUBJECT, "h", "t", TO)
+        else:
+            s.send(SUBJECT, "h", "t", TO)
+    assert calls == [] and PASSWORD not in str(ei.value)
+
+
+def test_refusal_applies_even_to_a_bad_recipient_list_and_a_closed_session(monkeypatch):
+    s, calls = _tripwire_sender()
+    monkeypatch.setenv("DIGEST_DRY_RUN", "true")
+    with pytest.raises(SendError, match="sending is disabled"):
+        s.send(SUBJECT, "h", "t", [])
+    with s.session() as sess:
+        pass
+    with pytest.raises(SendError, match="sending is disabled"):  # not "SMTP session is closed"
+        sess.send(SUBJECT, "h", "t", TO)
+    assert calls == []
+
+
+def test_session_sends_again_once_the_flag_is_cleared(monkeypatch):
+    s = sender()
+    with s.session() as sess:
+        monkeypatch.setenv("DIGEST_DRY_RUN", "1")
+        with pytest.raises(SendError, match="sending is disabled"):
+            sess.send(SUBJECT, "h", "t", TO)
+        assert FakeSMTP.instances == []
+        monkeypatch.setenv("DIGEST_DRY_RUN", "0")
+        assert sess.send(SUBJECT, "h", "t", TO)
+    assert len(FakeSMTP.instances) == 1
+
+
+def test_missing_credentials_still_refuse_when_the_switch_is_off():
+    env = {k: v for k, v in ENV.items() if k != "EMAIL_PASSWORD"}
+    with pytest.raises(SendConfigError, match="^EMAIL_PASSWORD is not set"):
+        SmtpSender.from_env({**env, "DIGEST_DRY_RUN": "0"})
+
+
+def test_conftest_resets_dry_run_between_tests_first_sets_it():
+    assert "DIGEST_DRY_RUN" not in os.environ
+    os.environ["DIGEST_DRY_RUN"] = "1"  # as the CLI does in-process; deliberately not via monkeypatch
+    assert sending_disabled()
+
+
+def test_conftest_resets_dry_run_between_tests_second_sees_it_unset():
+    # runs after the test above (file order): conftest must have undone its direct assignment
+    assert "DIGEST_DRY_RUN" not in os.environ
+    assert not sending_disabled()

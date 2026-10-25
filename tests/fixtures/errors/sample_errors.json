@@ -1,0 +1,134 @@
+{
+  "schema_version": 1,
+  "run_id": 412,
+  "mode": "send",
+  "git_sha": "9035446f1c2b7d8e0a4c3b2a1f0e9d8c7b6a5f4e",
+  "generated_at": "2026-10-25T04:10:33Z",
+  "errors": [
+    {
+      "source_id": "yt-sassoftware",
+      "source_name": "SAS Software (YouTube)",
+      "kind": "failed",
+      "fetcher": "scraper/youtube_page",
+      "endpoint": "GET https://www.youtube.com/@SASSoftware/videos",
+      "status_code": 404,
+      "error": "primary (scraper/youtube_page) failed: RuntimeError: channel page request failed: https://www.youtube.com/@SASSoftware/videos (HTTPError: 404 Client Error: Not Found for url: https://www.youtube.com/@SASSoftware/videos); fallback (rss) failed: HTTPError: 404 Client Error: Not Found for url: https://www.youtube.com/feeds/videos.xml?channel_id=UCtOiaxdcY_6RsRUpBg_2LoQ (after 3 attempts)",
+      "traceback": "Traceback (most recent call last):\n  File \"/home/runner/work/newsletter_agents/newsletter_agents/scrapers/youtube_scraper.py\", line 315, in _scrape_channel_videos\n    page_resp.raise_for_status()\n  File \"/home/runner/work/newsletter_agents/newsletter_agents/.venv/lib/python3.12/site-packages/requests/models.py\", line 1167, in raise_for_status\n    raise HTTPError(http_error_msg, response=self)\nrequests.exceptions.HTTPError: 404 Client Error: Not Found for url: https://www.youtube.com/@SASSoftware/videos\n\nThe above exception was the direct cause of the following exception:\n\nTraceback (most recent call last):\n  File \"/home/runner/work/newsletter_agents/newsletter_agents/digest/sources/base.py\", line 131, in _run_one\n    result = fetcher.fetch(source, since)\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/runner/work/newsletter_agents/newsletter_agents/digest/sources/legacy.py\", line 71, in fetch\n    articles = youtube_scraper._scrape_channel_videos(channel, lookback_days, strict=True)\n               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/runner/work/newsletter_agents/newsletter_agents/scrapers/youtube_scraper.py\", line 319, in _scrape_channel_videos\n    raise RuntimeError(f\"channel page request failed: {channel_page} ({type(e).__name__}: {e})\") from e\nRuntimeError: channel page request failed: https://www.youtube.com/@SASSoftware/videos (HTTPError: 404 Client Error: Not Found for url: https://www.youtube.com/@SASSoftware/videos)\n",
+      "response_sample": "<!DOCTYPE html><html lang=\"en\" dir=\"ltr\"><head><title>404 Not Found</title></head><body><div id=\"error-page\"><p>This page isn't available. Sorry about that. Try searching for something else.</p></div></body></html>",
+      "response_content_type": "text/html; charset=utf-8",
+      "timestamp": "2026-10-25T04:10:09Z",
+      "alert": "primary (scraper/youtube_page) failed: RuntimeError: channel page request failed: https://www.youtube.com/@SASSoftware/videos (HTTPError: 404 Client Error: Not Found for url: https://www.youtube.com/…",
+      "attempts": [
+        {
+          "fetcher": "scraper/youtube_page",
+          "ok": false,
+          "error": "RuntimeError: channel page request failed: https://www.youtube.com/@SASSoftware/videos (HTTPError: 404 Client Error: Not Found for url: https://www.youtube.com/@SASSoftware/videos)",
+          "traceback": "Traceback (most recent call last):\n  File \"/home/runner/work/newsletter_agents/newsletter_agents/scrapers/youtube_scraper.py\", line 315, in _scrape_channel_videos\n    page_resp.raise_for_status()\n  File \"/home/runner/work/newsletter_agents/newsletter_agents/.venv/lib/python3.12/site-packages/requests/models.py\", line 1167, in raise_for_status\n    raise HTTPError(http_error_msg, response=self)\nrequests.exceptions.HTTPError: 404 Client Error: Not Found for url: https://www.youtube.com/@SASSoftware/videos\n\nThe above exception was the direct cause of the following exception:\n\nTraceback (most recent call last):\n  File \"/home/runner/work/newsletter_agents/newsletter_agents/digest/sources/base.py\", line 131, in _run_one\n    result = fetcher.fetch(source, since)\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/runner/work/newsletter_agents/newsletter_agents/digest/sources/legacy.py\", line 71, in fetch\n    articles = youtube_scraper._scrape_channel_videos(channel, lookback_days, strict=True)\n               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/runner/work/newsletter_agents/newsletter_agents/scrapers/youtube_scraper.py\", line 319, in _scrape_channel_videos\n    raise RuntimeError(f\"channel page request failed: {channel_page} ({type(e).__name__}: {e})\") from e\nRuntimeError: channel page request failed: https://www.youtube.com/@SASSoftware/videos (HTTPError: 404 Client Error: Not Found for url: https://www.youtube.com/@SASSoftware/videos)\n",
+          "warnings": [],
+          "duration_s": 0.009,
+          "http_total": 1,
+          "http": [
+            {
+              "method": "GET",
+              "url": "https://www.youtube.com/@SASSoftware/videos",
+              "status": 404,
+              "content_type": "text/html; charset=utf-8",
+              "elapsed_s": 0.0,
+              "bytes": 214,
+              "sample": "<!DOCTYPE html><html lang=\"en\" dir=\"ltr\"><head><title>404 Not Found</title></head><body><div id=\"error-page\"><p>This page isn't available. Sorry about that. Try searching for something else.</p></div></body></html>",
+              "error": null
+            }
+          ]
+        },
+        {
+          "fetcher": "rss",
+          "ok": false,
+          "error": "HTTPError: 404 Client Error: Not Found for url: https://www.youtube.com/feeds/videos.xml?channel_id=UCtOiaxdcY_6RsRUpBg_2LoQ (after 3 attempts)",
+          "traceback": "Traceback (most recent call last):\n  File \"/home/runner/work/newsletter_agents/newsletter_agents/digest/sources/rss.py\", line 147, in _get_with_retries\n    resp.raise_for_status()\n  File \"/home/runner/work/newsletter_agents/newsletter_agents/.venv/lib/python3.12/site-packages/requests/models.py\", line 1167, in raise_for_status\n    raise HTTPError(http_error_msg, response=self)\nrequests.exceptions.HTTPError: 404 Client Error: Not Found for url: https://www.youtube.com/feeds/videos.xml?channel_id=UCtOiaxdcY_6RsRUpBg_2LoQ\n\nThe above exception was the direct cause of the following exception:\n\nTraceback (most recent call last):\n  File \"/home/runner/work/newsletter_agents/newsletter_agents/digest/sources/base.py\", line 131, in _run_one\n    result = fetcher.fetch(source, since)\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/runner/work/newsletter_agents/newsletter_agents/digest/sources/rss.py\", line 177, in fetch\n    resp = _get_with_retries(source)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/runner/work/newsletter_agents/newsletter_agents/digest/sources/rss.py\", line 156, in _get_with_retries\n    raise final from e\nrequests.exceptions.HTTPError: 404 Client Error: Not Found for url: https://www.youtube.com/feeds/videos.xml?channel_id=UCtOiaxdcY_6RsRUpBg_2LoQ (after 3 attempts)\n",
+          "warnings": [],
+          "duration_s": 0.001,
+          "http_total": 3,
+          "http": [
+            {
+              "method": "GET",
+              "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCtOiaxdcY_6RsRUpBg_2LoQ",
+              "status": 404,
+              "content_type": "text/html; charset=UTF-8",
+              "elapsed_s": 0.0,
+              "bytes": 230,
+              "sample": "<!DOCTYPE html><html lang=en><meta charset=utf-8><title>Error 404 (Not Found)!!1</title><p><b>404.</b> <ins>That’s an error.</ins></p><p>The requested URL was not found on this server. <ins>That’s all we know.</ins></p></html>",
+              "error": null
+            },
+            {
+              "method": "GET",
+              "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCtOiaxdcY_6RsRUpBg_2LoQ",
+              "status": 404,
+              "content_type": "text/html; charset=UTF-8",
+              "elapsed_s": 0.0,
+              "bytes": 230,
+              "sample": "<!DOCTYPE html><html lang=en><meta charset=utf-8><title>Error 404 (Not Found)!!1</title><p><b>404.</b> <ins>That’s an error.</ins></p><p>The requested URL was not found on this server. <ins>That’s all we know.</ins></p></html>",
+              "error": null
+            },
+            {
+              "method": "GET",
+              "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCtOiaxdcY_6RsRUpBg_2LoQ",
+              "status": 404,
+              "content_type": "text/html; charset=UTF-8",
+              "elapsed_s": 0.0,
+              "bytes": 230,
+              "sample": "<!DOCTYPE html><html lang=en><meta charset=utf-8><title>Error 404 (Not Found)!!1</title><p><b>404.</b> <ins>That’s an error.</ins></p><p>The requested URL was not found on this server. <ins>That’s all we know.</ins></p></html>",
+              "error": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "source_id": "sas-communities",
+      "source_name": "SAS Communities Library",
+      "kind": "degraded",
+      "fetcher": "sitemap",
+      "endpoint": "GET https://communities.sas.com/sitemap_library.xml.gz",
+      "status_code": 403,
+      "error": "primary (sitemap) failed: HTTPError: 403 Client Error: Forbidden for url: https://communities.sas.com/sitemap_library.xml.gz",
+      "traceback": "Traceback (most recent call last):\n  File \"/home/runner/work/newsletter_agents/newsletter_agents/digest/sources/base.py\", line 131, in _run_one\n    result = fetcher.fetch(source, since)\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/runner/work/newsletter_agents/newsletter_agents/digest/sources/sitemap.py\", line 174, in fetch\n    kind, entries = _download(source, source.url)\n                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/runner/work/newsletter_agents/newsletter_agents/digest/sources/sitemap.py\", line 143, in _download\n    resp = _get_with_retries(source.model_copy(update={\"url\": url}), timeout=TIMEOUT_S, retry_status=_RETRY_STATUS)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/runner/work/newsletter_agents/newsletter_agents/digest/sources/rss.py\", line 147, in _get_with_retries\n    resp.raise_for_status()\n  File \"/home/runner/work/newsletter_agents/newsletter_agents/.venv/lib/python3.12/site-packages/requests/models.py\", line 1167, in raise_for_status\n    raise HTTPError(http_error_msg, response=self)\nrequests.exceptions.HTTPError: 403 Client Error: Forbidden for url: https://communities.sas.com/sitemap_library.xml.gz\n",
+      "response_sample": "<!DOCTYPE html><html lang=\"en-US\"><head><title>Just a moment...</title><meta http-equiv=\"Content-Type\" content=\"text/html; charset=UTF-8\"><meta name=\"robots\" content=\"noindex,nofollow\"></head><body><div class=\"main-wrapper\" role=\"main\"><div class=\"main-content\"><noscript><div class=\"h2\">Enable JavaScript and cookies to continue</div></noscript></div></div></body></html>",
+      "response_content_type": "text/html; charset=UTF-8",
+      "timestamp": "2026-10-25T04:10:21Z",
+      "alert": "Sitemap unavailable for 7 days; using the library-page fallback (last error: HTTPError: 403 Client Error: Forbidden for url: https://communities.sas.com/sitemap_library.xml.gz)",
+      "attempts": [
+        {
+          "fetcher": "sitemap",
+          "ok": false,
+          "error": "HTTPError: 403 Client Error: Forbidden for url: https://communities.sas.com/sitemap_library.xml.gz",
+          "traceback": "Traceback (most recent call last):\n  File \"/home/runner/work/newsletter_agents/newsletter_agents/digest/sources/base.py\", line 131, in _run_one\n    result = fetcher.fetch(source, since)\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/runner/work/newsletter_agents/newsletter_agents/digest/sources/sitemap.py\", line 174, in fetch\n    kind, entries = _download(source, source.url)\n                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/runner/work/newsletter_agents/newsletter_agents/digest/sources/sitemap.py\", line 143, in _download\n    resp = _get_with_retries(source.model_copy(update={\"url\": url}), timeout=TIMEOUT_S, retry_status=_RETRY_STATUS)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/runner/work/newsletter_agents/newsletter_agents/digest/sources/rss.py\", line 147, in _get_with_retries\n    resp.raise_for_status()\n  File \"/home/runner/work/newsletter_agents/newsletter_agents/.venv/lib/python3.12/site-packages/requests/models.py\", line 1167, in raise_for_status\n    raise HTTPError(http_error_msg, response=self)\nrequests.exceptions.HTTPError: 403 Client Error: Forbidden for url: https://communities.sas.com/sitemap_library.xml.gz\n",
+          "warnings": [],
+          "duration_s": 0.0,
+          "http_total": 1,
+          "http": [
+            {
+              "method": "GET",
+              "url": "https://communities.sas.com/sitemap_library.xml.gz",
+              "status": 403,
+              "content_type": "text/html; charset=UTF-8",
+              "elapsed_s": 0.0,
+              "bytes": 372,
+              "sample": "<!DOCTYPE html><html lang=\"en-US\"><head><title>Just a moment...</title><meta http-equiv=\"Content-Type\" content=\"text/html; charset=UTF-8\"><meta name=\"robots\" content=\"noindex,nofollow\"></head><body><div class=\"main-wrapper\" role=\"main\"><div class=\"main-content\"><noscript><div class=\"h2\">Enable JavaScript and cookies to continue</div></noscript></div></div></body></html>",
+              "error": null
+            }
+          ]
+        },
+        {
+          "fetcher": "scraper/sas_communities",
+          "ok": true,
+          "error": null,
+          "traceback": null,
+          "warnings": [],
+          "duration_s": 0.0,
+          "http_total": 0,
+          "http": []
+        }
+      ]
+    }
+  ]
+}
