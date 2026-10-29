@@ -95,7 +95,24 @@ uv run python -m digest run --subscribers file:subs.yaml              # send to 
 Other options: `--sources sources.yaml`, `--topics topics.yaml`, `--db PATH`, `--out out`,
 `--log logs/runs.jsonl`, `--only id1,id2`, `--model MODEL`, `--no-enrich` (dry runs only),
 `--require-db` (exit 2 instead of creating a missing DB). `LOG_LEVEL=DEBUG` for more logging.
+`--errors-json PATH` writes one structured record per failed or degraded source (endpoint, status,
+full error and traceback, a scrubbed sample of the response) for the investigator (see
+[Auto-investigation](#auto-investigation-of-source-errors)); the admin email does not change.
 
+Reproduce one source safely, with no database, no Claude scoring and no email:
+
+```
+uv run python -m digest fetch sas-blogs                      # one line per source; exit 1 if it failed
+uv run python -m digest fetch --all --json out/fetch.json    # every enabled source, records as JSON
+uv run python -m digest fetch --from-errors out/errors.json --dump out/dump   # keep the raw responses
+```
+
+A source counts as degraded there when its fallback had to be used, since `fetch` has no
+history to judge by.
+
+- `DIGEST_DRY_RUN`: any truthy value makes the sender refuse, before it reads a credential and
+  again before every message. `run --dry-run` and `fetch` set it themselves. A worktree under
+  `.claude/worktrees/` loads the main checkout's `.env`, which holds the real SMTP credentials.
 - `.env` is loaded at startup (see `.env.example`); real environment variables win.
   Preview and send need `SMTP_SERVER`, `SMTP_PORT`, `EMAIL_USERNAME`, `EMAIL_PASSWORD` and
   `ADMIN_EMAIL`. A missing one is named in the error (exit 2); its value and the password are
@@ -212,7 +229,9 @@ Asia/Jerusalem**. Manually started runs (`workflow_dispatch`) begin within secon
 ### Manual runs
 
 Actions > Daily digest > Run workflow, or `gh workflow run digest.yml --repo TzufSAS/agentic_newslater_sas -f ...`.
-Inputs: `mode` (default `preview`), `subscribers` (default `firestore`), `as`, `bootstrap`, `debug`.
+Inputs: `mode` (default `preview`), `subscribers` (default `firestore`), `as`, `bootstrap`, `debug`,
+`sources` (default `sources.yaml`; `tests/fixtures/<name>.yaml` with `dry-run` only) and
+`investigate` (run the investigator after this manual run; see below).
 
 - Preview one subscriber's issue: `-f mode=preview -f as=<profile_id|uid|email>`. Goes to
   `ADMIN_EMAIL` only; records only the preview send, so the subscriber's real issue still goes
@@ -233,6 +252,66 @@ at once with an error. Such runs never push to the `state` branch, so a preview 
 (which would otherwise record its preview send) records nothing permanently. This is how to try
 a change against the live subscriber list without any risk to the state.
 
+### Auto-investigation of source errors
+
+When a run has `failed` or `degraded` sources, the workflow investigates them on its own.
+Investigations run after scheduled and `send` runs on `main`, and after any manual run started
+with `-f investigate=true`. The flow:
+
+1. **`digest`** writes `out/errors.json` (`run --errors-json`), sets the `has_errors` output and
+   uploads the artifact `errors-<run>-<attempt>`.
+2. **`investigate`** runs Claude Code (`anthropics/claude-code-action@v1`) with the skill
+   `.claude/skills/investigate-source-errors`.
+   - The model is `vars.FIXER_MODEL` (default `claude-sonnet-5-5`), with at most 60 turns and a
+     30-minute timeout.
+   - It reproduces each error with `digest fetch`, classifies it (transient, external, config or
+     code bug), and writes its requests to `.investigation/out/actions.json`.
+   - The job has no write access to GitHub: its token is read-only. No email, Firebase or digest
+     secrets are present, and `DIGEST_DRY_RUN=1` is set. Web tools, `curl`, `gh api` and `git push`
+     are denied.
+   - First, "Check the investigator key" makes one agent-sized request with that key and model. A key that
+     can't be used (invalid, no credit, no model access) stops the job there with the API's error.
+     When the agent itself fails, "Why the agent stopped" prints its final error.
+   - Claude Code is installed by the job (pinned `CLAUDE_CODE_VERSION`, kept in step with the action's
+     own pin) and started through a wrapper that sets the Agent SDK's entrypoint (`sdk-ts`). The
+     reason: for this Anthropic organization, the API refuses requests marked as coming from the
+     GitHub Action with "Credit balance is too low", while the same key works from the SDK and CLI.
+     Drop the wrapper step once Anthropic accepts those requests.
+3. **`publish-issues`** and **`publish-pr`** run `scripts/publish_investigation.py`. It validates
+   every request and then does the writes:
+   - It enforces the title and body templates, keeps one open item per source, and accepts only
+     `auto-fix/*` branches built on the investigated commit.
+   - It refuses changes to `.github/`, `.claude/` and dependency files, and never force-pushes.
+   - `publish-pr` is the only job that can write code.
+
+The repository variable **`AUTO_FIX_MODE`** decides what comes out:
+
+| `AUTO_FIX_MODE` | What you get |
+|---|---|
+| unset or `report` | Issues only. The agent gets no edit or commit tools, and `publish-pr` doesn't run. |
+| `pr` | Code bugs become PRs (fix, regression test, `fetch` and pytest re-run before and after). Everything else becomes an issue. |
+
+Runs from a branch other than `main` are always `report`. Issues and PRs carry the label
+`auto-investigation` and the title `[auto-investigation] [<source id>] <class>: …`. A source that
+already has an open one gets a comment instead of a duplicate.
+
+Setup (once):
+1. Create a separate Claude Console API key, ideally in its own workspace with a monthly spend
+   limit, and store it: `gh secret set FIXER_ANTHROPIC_API_KEY --repo TzufSAS/agentic_newslater_sas`.
+2. Create the label (`publish-issues` also creates it if it is missing):
+   `gh label create auto-investigation --color 5319e7 --description "Opened by the source-error investigator" --repo TzufSAS/agentic_newslater_sas`.
+3. Try it from a branch (always report mode). It should open one `auto-investigation` issue for
+   `broken-feed`, which you then close:
+   `gh workflow run digest.yml --repo TzufSAS/agentic_newslater_sas --ref <branch> -f mode=dry-run -f sources=tests/fixtures/sources_broken.yaml -f investigate=true`.
+4. To turn on PRs later:
+   1. Settings > Actions > General > Workflow permissions: tick **Allow GitHub Actions to create
+      and approve pull requests**.
+   2. `gh variable set AUTO_FIX_MODE --body pr --repo TzufSAS/agentic_newslater_sas`.
+
+The Claude GitHub App is not needed: the agent never writes to GitHub itself. Branch protection
+would be an extra layer, but this private repository's plan doesn't offer it, and nothing relies
+on it. PRs are opened by `github-actions[bot]`, so they don't trigger other workflows.
+
 ### Where state and logs live
 
 - `state` branch: `digest.db` (items, deliveries, issues, Claude results, runs, sends) and
@@ -242,6 +321,9 @@ a change against the live subscriber list without any risk to the state.
   profile_id, admin email, per-source results). Never an email address.
 - Artifact `digest-<run id>-<attempt>` (14 days): every issue as sent (`<profile_id>-<kind>.html`
   and `.txt`), the admin report (`admin.html`) and the run log.
+- Artifacts `errors-<run id>-<attempt>` (the run's `errors.json`, only when it has errors) and
+  `investigation-<run id>-<attempt>` (the investigator's requests, reproductions, summary and
+  `fixes.bundle`), 14 days each. The investigator's summary is also on the run page.
 
 ### Recovering lost state
 
@@ -337,7 +419,10 @@ All of this is done by hand in the Firebase console or in Actions; nothing needs
 - `digest/`: `sources/` (fetchers), `store.py` (SQLite), `enrich.py` (Claude),
   `schedule.py` (send calendar), `subscribers.py`, `select.py` (per-subscriber picks),
   `compose.py` (rendering), `send.py` (email), `deliver.py` (per-subscriber delivery and the
-  admin email), `pipeline.py` (one run), `cli.py`.
+  admin email), `pipeline.py` (one run), `cli.py`, `diagnostics.py` (HTTP recording and
+  `errors.json`), `fetch_cmd.py` (`digest fetch`).
+- `CLAUDE.md`, `.claude/skills/investigate-source-errors/`, `scripts/publish_investigation.py`: the
+  auto-investigator (the map Claude reads, its procedure, and the validated publisher).
 - `legacy/`, `scrapers/`, `config.py`: the old app and the scrapers the `scraper` fetcher wraps.
 
 ## Tests

@@ -7,6 +7,12 @@ SMTP (STARTTLS + login). Configuration comes only from the environment:
     SMTP_SERVER, SMTP_PORT, EMAIL_USERNAME, EMAIL_PASSWORD
     ADMIN_EMAIL        the maintainer: receives the admin/health email, and is the address
                        subscribers are told to write to (see ``admin_email_from_env``)
+    DIGEST_DRY_RUN     the kill switch: any truthy value (anything but empty, 0, false, no, off)
+                       disables all sending in this process. ``SmtpSender.from_env`` refuses
+                       before it reads a credential, and ``send`` refuses before it builds a
+                       message or opens a connection, checking the live environment each time,
+                       so a sender created earlier is stopped too. Set by ``run --dry-run`` and
+                       ``fetch``, and in the investigator CI job; see ``sending_disabled``.
 
 Subscriber addresses are not configuration: they come from the subscriber source.
 
@@ -42,6 +48,8 @@ logger = logging.getLogger(__name__)
 SMTP_TIMEOUT_S = 60
 SMTP_ENV_VARS = ("SMTP_SERVER", "SMTP_PORT", "EMAIL_USERNAME", "EMAIL_PASSWORD")
 ADMIN_ENV_VAR = "ADMIN_EMAIL"
+DRY_RUN_ENV_VAR = "DIGEST_DRY_RUN"
+_FALSE_WORDS = frozenset({"0", "false", "no", "off"})
 
 # A deliberately strict address check: one @, no whitespace, no header/structure characters.
 _ADDRESS = re.compile(r"^[^@\s,;<>\"'()\[\]\\]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,}$")
@@ -73,6 +81,13 @@ def _require(env: Mapping[str, str], name: str) -> str:
     if not value:
         raise SendConfigError(f"{name} is not set (environment or .env)")
     return value
+
+
+def sending_disabled(env: Mapping[str, str] | None = None) -> bool:
+    """True when DIGEST_DRY_RUN is set to anything but empty, 0, false, no or off (any case)."""
+    env = os.environ if env is None else env
+    value = (env.get(DRY_RUN_ENV_VAR) or "").strip().lower()
+    return bool(value) and value not in _FALSE_WORDS
 
 
 def _check_address(addr: str, name: str) -> str:
@@ -118,6 +133,8 @@ class SmtpSender:
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None, **kw) -> SmtpSender:
         env = os.environ if env is None else env
+        if sending_disabled(env):  # first: before any credential is read
+            raise SendConfigError(f"{DRY_RUN_ENV_VAR} is set: sending email is disabled")
         server, port_s, username, password = (_require(env, n) for n in SMTP_ENV_VARS)
         try:
             port = int(port_s)
@@ -226,6 +243,10 @@ class SmtpSession:
         return f"SmtpSession({self._sender!r}, connected={self._smtp is not None})"
 
     def send(self, subject: str, html: str, text: str, recipients: Sequence[str]) -> str:
+        # The live environment, not the one from_env saw: a sender made before the flag was set
+        # must still refuse. Nothing below (message, SMTP factory, connection) runs.
+        if sending_disabled():
+            raise SendError(f"sending is disabled: {DRY_RUN_ENV_VAR} is set")
         if self._closed:
             raise SendError("SMTP session is closed")
         sender = self._sender

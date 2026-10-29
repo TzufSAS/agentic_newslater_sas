@@ -28,6 +28,11 @@ failed (also when failures happened and the admin email reporting them failed). 
 when a source failed, scoring left items unscored, an issue failed or was deferred, the admin
 email failed, or some subscriber records had problems. Else ``ok``.
 
+Every "failed" and "degraded" source alert also gets a structured error record
+(digest.diagnostics.ErrorRecord, in ``RunReport.errors``): the full error, the traceback, the
+failing request and a sample of the response. ``run --errors-json`` writes them for the
+investigator; the alerts, the admin email, the stats and the run log do not change.
+
 Email addresses never reach the DB, run stats, the run log, out/ files or log messages:
 subscribers are named by profile_id.
 """
@@ -45,6 +50,7 @@ from typing import Any
 
 from digest import enrich as enrich_mod
 from digest import schedule
+from digest.diagnostics import ErrorRecord, build_error_record, format_traceback
 from digest.deliver import (
     PREVIEW_PREFIX,
     IssueReport,
@@ -57,7 +63,7 @@ from digest.deliver import (
     send_admin,
 )
 from digest.models import AdminReport, SourceAlert
-from digest.sources.base import SourceConfig, fallback_unavailable_message, run_fetcher
+from digest.sources.base import FetchResult, SourceConfig, fallback_unavailable_message, run_fetcher
 from digest.send import Sender
 from digest.store import RUN_MODES, ClaudeCall, SharedEnrichment, Store
 from digest.subscribers import LoadResult
@@ -105,6 +111,7 @@ class RunReport:
     preview: IssueReport | None = None  # preview mode
     out_dir: Path | None = None  # out/<local date>-r<run id>/ (exists only if something was written)
     items_inserted: int = 0  # items stored for the first time by this run
+    errors: list[ErrorRecord] = field(default_factory=list)  # one per failed / degraded alert
 
 
 def _truncate(text: str | None, limit: int = ERROR_DETAIL_MAX) -> str:
@@ -329,10 +336,24 @@ class _Collected:
     """What fetching produced (filled in as it goes, so a crash keeps what was done)."""
 
     alerts: list[SourceAlert] = field(default_factory=list)
+    errors: list[ErrorRecord] = field(default_factory=list)  # one per "failed" / "degraded" alert
     source_stats: dict[str, dict] = field(default_factory=dict)
     fetch_calls: dict[str, list[dict]] = field(default_factory=dict)  # Claude calls made by fetchers
     n_failed: int = 0
     n_inserted: int = 0
+
+    def alert(self, source: SourceConfig, result: FetchResult, alert: SourceAlert, at: datetime,
+              error: str | None = None, traceback: str | None = None) -> None:
+        """Add ``alert``; a "failed" or "degraded" one also gets its error record (bookkeeping
+        only: a record that cannot be built is logged and the run goes on)."""
+        self.alerts.append(alert)
+        if alert.kind not in ("failed", "degraded"):
+            return
+        try:
+            self.errors.append(build_error_record(source, result, kind=alert.kind, alert=alert.detail, at=at,
+                                                  error=error, traceback=traceback))
+        except Exception:  # noqa: BLE001
+            logger.exception("building the error record of source %s failed; the run goes on", source.id)
 
 
 def _fetch_sources(
@@ -355,13 +376,16 @@ def _fetch_sources(
         since = _since_for(source, last_ok, now)
         # run_fetcher never raises; the store calls are guarded too so one source can't stop the rest.
         result = run_fetcher(source, since)
+        fetched_at = elapsed_now()
         new = []
+        store_tb = None  # the traceback of a store error, for the error record
         try:
             new = store.record_fetch(run_id, result, now)
         except Exception as e:  # noqa: BLE001
             logger.exception("store error for source %s", source.id)
             result.ok = False
             result.error = f"StoreError: {type(e).__name__}: {e}"
+            store_tb = format_traceback(e)
             new = []
         col.n_inserted += len(new)
         if result.calls:
@@ -389,7 +413,8 @@ def _fetch_sources(
 
         if not result.ok:
             col.n_failed += 1
-            col.alerts.append(SourceAlert(source.id, source.name, "failed", _truncate(result.error)))
+            col.alert(source, result, SourceAlert(source.id, source.name, "failed", _truncate(result.error)),
+                      fetched_at, traceback=store_tb)
             continue
 
         degraded = list(result.warnings)
@@ -414,9 +439,8 @@ def _fetch_sources(
 
         if degraded:
             logger.warning("source %s degraded: %s", source.id, "; ".join(degraded))
-            col.alerts.append(
-                SourceAlert(source.id, source.name, "degraded", _truncate("; ".join(degraded)))
-            )
+            col.alert(source, result,
+                      SourceAlert(source.id, source.name, "degraded", _truncate("; ".join(degraded))), fetched_at)
 
         try:
             quiet = store.silent_days(source.id, now, include_dry_runs=dry_run)
@@ -427,7 +451,8 @@ def _fetch_sources(
             col.n_failed += 1
             stat["ok"] = False
             stat["error"] = f"StoreError: {type(e).__name__}: {e}"
-            col.alerts.append(SourceAlert(source.id, source.name, "failed", _truncate(stat["error"])))
+            col.alert(source, result, SourceAlert(source.id, source.name, "failed", _truncate(stat["error"])),
+                      fetched_at, error=stat["error"], traceback=format_traceback(e))
 
 
 # ---------------------------------------------------------------- one run
@@ -696,4 +721,5 @@ def run_digest(
         preview=preview,
         out_dir=issue_dir,
         items_inserted=col.n_inserted,
+        errors=col.errors,
     )
