@@ -132,6 +132,33 @@ def test_request_schema_enums_equal_taxonomy_ids():
     assert entry["scores"]["items"]["properties"]["topic"]["enum"] == list(TAXONOMY.topic_ids)
 
 
+WITH_FILTER = replace(TAXONOMY, groups=(
+    *TAXONOMY.groups[:2],
+    Group("github", "GitHub code updates", "עדכוני קוד", (), include_source="gh-sassoftware", note_he="הערה"),
+    TAXONOMY.groups[2],
+))
+
+
+def test_source_filter_groups_are_not_sent_to_claude():
+    kwargs, _ = build_request([item(1)], WITH_FILTER, "claude-haiku-5-5", {})
+    plain, _ = build_request([item(1)], TAXONOMY, "claude-haiku-5-5", {})
+    assert kwargs == plain  # the very same request: scoring is unchanged, nothing to re-score
+    entry = kwargs["output_config"]["format"]["schema"]["properties"]["results"]["items"]["properties"]
+    assert entry["group"]["enum"] == ["ai-agents", "ml", "other"]
+    assert entry["scores"]["items"]["properties"]["topic"]["enum"] == ["sas-ram", "agent-frameworks", "mlops"]
+    assert [g["id"] for g in request_topics(kwargs)["groups"]] == ["ai-agents", "ml", "other"]
+    user = kwargs["messages"][0]["content"]
+    assert "github" not in user.lower() and "GitHub code updates" not in user
+
+
+def test_a_source_filter_group_in_the_answer_becomes_other():
+    text = json.dumps({"results": [
+        {"id": "i1", "description": "D.", "scores": [{"topic": "mlops", "score": 2}], "group": "github", "reason": "R."},
+    ]})
+    out = parse_results(text, {"i1": URL1}, WITH_FILTER, "m")
+    assert out[URL1].group == OTHER_GROUP and dict(out[URL1].scores) == {"mlops": 2}
+
+
 def test_other_group_is_always_allowed():
     no_other = replace(TAXONOMY, groups=TAXONOMY.groups[:2])
     kwargs, _ = build_request([item(1)], no_other, "claude-haiku-5-5", {})

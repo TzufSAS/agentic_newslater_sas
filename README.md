@@ -49,6 +49,13 @@ source fails (shown as an alert in the digest) and the others still run.
 - **Topics**: `topics.yaml` is the taxonomy people choose from and Claude scores every item against. Ids are
   permanent (they are stored in records); labels may be edited. After changing it, regenerate the site files
   (see the Admin runbook).
+- **GitHub updates are opt-in**: items from `gh-sassoftware` go only to people whose `topics` include `github`
+  ("GitHub code updates", the last card on the page). It is a source filter, not a subject: Claude never scores
+  against it, and those people get a GitHub item only when it scores on one of their other chosen sub-topics,
+  under the usual limits (per-source cap included). Everyone else never gets one; such items are not marked as
+  delivered to them, so adding `github` later brings in the ones still inside the window. `github` alone is not a
+  valid choice: the page, the Firestore rules and the digest all refuse it. Any group in `topics.yaml` with
+  `include_source: <source id>` works the same way.
 - **Calendar** (Asia/Jerusalem): issues go out Sun-Thu only. daily = every Sun-Thu, weekly = Sunday, monthly =
   the first Sunday of the month; a missed or failed issue is caught up later in the same period (e.g. a weekly
   one on Monday). A new subscriber first gets a one-time welcome (best of the last 7 days). Fetching and scoring
@@ -304,12 +311,17 @@ All of this is done by hand in the Firebase console or in Actions; nothing needs
   reported in the admin email.
 - **Change topics or cadence**: edit `topics` / `cadence` in the document. It takes effect at the
   next run.
+- **Give someone GitHub updates** (or take them away): add the string `github` to their `topics`
+  array (or remove it). It adds GitHub commits on the subjects they already chose, so the array
+  must still hold at least one other topic id; a record with only `github` is skipped with a line
+  in the admin email. Their footer then lists "GitHub code updates".
 - **Unsubscribe**: set `active` to `false` (the record and the person's history stay), or delete
   the document.
 - **Topic ids**: the `id:` values in [`topics.yaml`](topics.yaml). A group id subscribes to all of its
   sub-topics: `ai-agents`, `viya-releases`, `viya-integrations`, `customer-use-cases`, `ml-mlops`,
-  `sas-programming`, `viya-admin`, `learning-events`. Unknown ids are ignored with a note in the
-  admin email; a record left with no known topic is skipped.
+  `sas-programming`, `viya-admin`, `learning-events`. `github` is not a subject but the GitHub
+  source filter (see "Subscribers and issues"). Unknown ids are ignored with a note in the admin
+  email; a record left with no known topic, or with only `github`, is skipped.
 - **Preview someone's next issue**: Actions > Daily digest > Run workflow > `mode` = preview,
   `as` = their profile id (or uid, or email). It arrives as `[Preview] ...` at `ADMIN_EMAIL`
   only. See "Manual runs".

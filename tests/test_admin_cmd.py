@@ -140,6 +140,24 @@ def test_table_columns_and_order(db, capsys):
     assert err == ""
 
 
+def test_the_github_source_filter_is_named_in_the_topics(tmp_path, capsys):
+    path = tmp_path / "subs.yaml"
+    path.write_text(
+        "subscribers:\n"
+        "  uid-dev:\n    email: dev@example.com\n    topics: [github, cloud]\n    cadence: weekly\n"
+        "    created_at: 2026-09-01T08:00:00Z\n    active: true\n"
+        "  uid-only-gh:\n    email: gh@example.com\n    topics: [github]\n    cadence: weekly\n"
+        "    created_at: 2026-09-02T08:00:00Z\n    active: true\n",
+        encoding="utf-8",
+    )
+    assert main("--subscribers", f"file:{path}", "--topics", str(TOPICS)) == 0
+    out, err = capsys.readouterr()
+    _, rows, footer = table(out)
+    assert [r["topics"] for r in rows] == ["Cloud providers, GitHub code updates"]
+    assert "subscriber uid-only-gh: no subject topics chosen (only source filters: 'github')" in "\n".join(footer)
+    assert "gh@example.com" not in out + err
+
+
 def test_long_topics_are_shortened_in_the_table_only(db, capsys):
     main("--subscribers", SPEC, "--topics", str(TOPICS))
     _, rows, _ = table(capsys.readouterr().out)

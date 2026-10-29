@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -268,3 +269,68 @@ def test_selection_is_immutable():
     assert isinstance(sel.shown, tuple) and isinstance(sel.cut, tuple)
     with pytest.raises(AttributeError):
         sel.cut = ()  # type: ignore[misc]
+
+
+# --- gated sources (a source filter group, e.g. github -> gh-sassoftware) ----------------------
+
+GATED = replace(TAXONOMY, groups=(
+    *TAXONOMY.groups[:2],
+    Group("code", "Code updates", "קוד", (), include_source="gh"),
+    TAXONOMY.groups[2],
+))
+
+
+def gated(candidates, topics=ALL, sources=frozenset(), **kw) -> Selection:
+    kw = {"cap": 10, "per_source_cap": 10, "min_score": 1, **kw}
+    return pick(candidates, topics, GATED, sources=sources, **kw)
+
+
+def test_a_gated_source_is_skipped_for_a_subscriber_who_did_not_let_it_through():
+    cands = [cand("blog", 2, source="a"), cand("commit", 3, source="gh"), cand("commit-low", 1, source="gh")]
+    sel = gated(cands, min_score=2)
+    assert shown(sel) == ["blog"]
+    assert sel.cut == () and (sel.n_below_min, sel.n_unscored, sel.n_filtered) == (0, 0, 2)
+
+
+def test_a_gated_source_is_ranked_like_any_other_for_a_subscriber_who_let_it_through():
+    cands = [cand("blog", 2, source="a"), cand("commit", 3, source="gh"), cand("commit-low", 1, source="gh"),
+             cand("commit-off", 3, source="gh", topic="mlops")]
+    sel = gated(cands, topics=frozenset({"agent-frameworks"}), sources=frozenset({"gh"}), min_score=2)
+    assert shown(sel) == ["commit", "blog"]
+    assert sel.cut == () and (sel.n_below_min, sel.n_unscored, sel.n_filtered) == (2, 0, 0)  # low + off-topic
+
+
+def test_the_per_source_cap_applies_to_a_gated_source():
+    cands = [cand(f"c{n}", 3, source="gh", hours=n) for n in range(4)] + [cand("blog", 1, source="a")]
+    sel = gated(cands, sources=frozenset({"gh"}), per_source_cap=2)
+    assert shown(sel) == ["c3", "c2", "blog"]
+    assert names(sel.cut) == ["c1", "c0"] and sel.n_filtered == 0
+
+
+def test_unscored_items_of_a_blocked_source_are_filtered_not_waited_for():
+    it = item("commit", source="gh")
+    sel = gated([(it, None), cand("blog", 2)])
+    assert shown(sel) == ["blog"] and (sel.n_unscored, sel.n_filtered) == (0, 1)
+    sel = gated([(it, None)], sources=frozenset({"gh"}))
+    assert (sel.n_unscored, sel.n_filtered) == (1, 0)
+
+
+def test_ungated_sources_are_never_filtered_and_unknown_sources_in_sources_do_nothing():
+    cands = [cand("blog", 2, source="a"), cand("video", 2, source="yt")]
+    assert shown(gated(cands)) == shown(gated(cands, sources=frozenset({"zz", "gh"}))) == ["blog", "video"]
+
+
+def test_duplicate_filtered_urls_count_once():
+    c = cand("commit", 3, source="gh")
+    assert gated([c, c]).n_filtered == 1
+
+
+def test_without_gated_sources_nothing_is_filtered():
+    sel = run([cand("commit", 3, source="gh")])
+    assert shown(sel) == ["commit"] and sel.n_filtered == 0
+    assert Selection(shown=(), cut=(), n_below_min=0, n_unscored=0).n_filtered == 0
+
+
+def test_sources_given_as_a_string_is_rejected():
+    with pytest.raises(TypeError, match="sources"):
+        gated([cand("commit", 3, source="gh")], sources="gh")  # type: ignore[arg-type]

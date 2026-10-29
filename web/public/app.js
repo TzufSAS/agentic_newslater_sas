@@ -28,6 +28,7 @@ const TEXT = {
   summaryExisting: "כבר נרשמת לעדכונים",
   summaryNew: "ההרשמה שלך",
   hintNeedTopic: "בחרו לפחות נושא אחד",
+  hintNeedOtherTopic: "בחרו לפחות נושא אחד נוסף",
   hintNeedCadence: "בחרו תדירות",
   hintOne: "נבחר נושא אחד",
   hintMany: (n) => `נבחרו ${n} נושאים`,
@@ -150,11 +151,16 @@ function friendlyError(err) {
 // Topics: the form, and the read-only summary
 // ---------------------------------------------------------------------------
 
+// A group is either a subject (sub-topics as chips) or a source filter ("filter": true, no
+// sub-topics, e.g. GitHub code updates): one checkbox that adds that source to the chosen
+// subjects. A filter is never "a topic" on its own: at least one subject is still required.
 async function fetchTopics() {
   const response = await fetch("topics.json", { cache: "no-cache" });
   if (!response.ok) throw new Error(`topics.json: HTTP ${response.status}`);
   const data = await response.json();
-  const groups = (data.groups || []).filter((g) => Array.isArray(g.topics) && g.topics.length);
+  const groups = (data.groups || []).filter(
+    (g) => g.filter === true || (Array.isArray(g.topics) && g.topics.length),
+  );
   return { groups };
 }
 
@@ -178,7 +184,36 @@ function calendarGlyph(cadence) {
   return h("span", { class: "cal", "aria-hidden": "true" }, ...cells);
 }
 
+function renderFilterGroup(group) {
+  const nameId = `group-${group.id}`;
+  const noteId = `group-note-${group.id}`;
+  const check = h("input", {
+    type: "checkbox",
+    class: "filter-check vh",
+    value: group.id,
+    "aria-describedby": group.note_he ? noteId : undefined,
+  });
+  const head = h(
+    "label",
+    { class: "group-head", title: group.label },
+    check,
+    h("span", { class: "box", "aria-hidden": "true" }),
+    h(
+      "span",
+      { class: "group-text" },
+      h("span", { class: "group-name", id: nameId, text: group.label_he }),
+      group.note_he ? h("span", { class: "filter-note", id: noteId, text: group.note_he }) : null,
+    ),
+  );
+  return h(
+    "div",
+    { class: "group group-filter", role: "group", "aria-labelledby": nameId, "data-group": group.id },
+    head,
+  );
+}
+
 function renderGroup(group) {
+  if (group.filter) return renderFilterGroup(group);
   const groupCheck = h("input", { type: "checkbox", class: "group-check vh" });
   const nameId = `group-${group.id}`;
   const note = h("span", { class: "group-note", text: TEXT.wholeGroupNote, hidden: true });
@@ -231,6 +266,11 @@ function renderCadence([value, info]) {
 }
 
 function syncGroup(groupEl) {
+  const filter = groupEl.querySelector(".filter-check");
+  if (filter) {
+    groupEl.classList.toggle("is-on", filter.checked);
+    return;
+  }
   const subs = Array.from(groupEl.querySelectorAll(".sub-check"));
   const checked = subs.filter((c) => c.checked).length;
   const box = groupEl.querySelector(".group-check");
@@ -242,9 +282,15 @@ function syncGroup(groupEl) {
 }
 
 // A fully checked group is stored as its group id; otherwise the checked sub-topic ids.
+// A ticked source filter group is stored as its group id.
 function selectedTopics() {
   const ids = [];
   for (const groupEl of document.querySelectorAll("#groups .group")) {
+    const filter = groupEl.querySelector(".filter-check");
+    if (filter) {
+      if (filter.checked) ids.push(filter.value);
+      continue;
+    }
     const subs = Array.from(groupEl.querySelectorAll(".sub-check"));
     const checked = subs.filter((c) => c.checked);
     if (subs.length && checked.length === subs.length) ids.push(groupEl.dataset.group);
@@ -257,11 +303,17 @@ function selectedCadence() {
   return document.querySelector('#cadences input[name="cadence"]:checked')?.value || "";
 }
 
+// Subject sub-topics only: a source filter group does not count as a topic.
+function subjectCount() {
+  return document.querySelectorAll("#groups .sub-check:checked").length;
+}
+
 function updateSubmitState() {
-  const count = document.querySelectorAll("#groups .sub-check:checked").length;
+  const count = subjectCount();
+  const filters = document.querySelectorAll("#groups .filter-check:checked").length;
   const cadence = selectedCadence();
   const hint = $("action-hint");
-  if (!count) hint.textContent = TEXT.hintNeedTopic;
+  if (!count) hint.textContent = filters ? TEXT.hintNeedOtherTopic : TEXT.hintNeedTopic;
   else if (!cadence) hint.textContent = TEXT.hintNeedCadence;
   else hint.textContent = count === 1 ? TEXT.hintOne : TEXT.hintMany(count);
   $("submit-btn").disabled = !(count && cadence) || $("subscribe-form").dataset.busy === "1";
@@ -282,7 +334,9 @@ function renderSummary(topics, record, { fresh }) {
   for (const id of new Set(record.topics || [])) {
     const group = wholeGroups.get(id);
     const topic = subTopics.get(id);
-    if (group) {
+    if (group?.filter) {
+      pills.push(h("li", { class: "pill", title: group.label, text: group.label_he }));
+    } else if (group) {
       pills.push(
         h(
           "li",
@@ -340,9 +394,11 @@ function previewKind() {
 }
 
 function sampleRecord(topics) {
-  const [first, second] = topics.groups;
+  const [first, second] = topics.groups.filter((g) => !g.filter);
   const ids = [first.id];
   if (second) ids.push(...second.topics.slice(0, 2).map((t) => t.id));
+  const filter = topics.groups.find((g) => g.filter);
+  if (filter) ids.push(filter.id);
   return { topics: ids, cadence: "weekly" };
 }
 
@@ -575,7 +631,7 @@ async function startApp(topicsPromise) {
     const user = auth.currentUser;
     const topicIds = selectedTopics();
     const cadence = selectedCadence();
-    if (!user || !topicIds.length || !cadence) return;
+    if (!user || !subjectCount() || !cadence) return;
 
     const form = $("subscribe-form");
     form.dataset.busy = "1";

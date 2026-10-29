@@ -85,7 +85,8 @@ def sub(pid: str, cadence: str, topics=("cloud",), created: datetime | None = No
     assert not unknown
     return Subscriber(profile_id=pid, uid=f"uid-{pid}", email=email or f"{pid}@example.com", topics=resolved,
                       choices=tuple(topics), cadence=cadence,
-                      created_at=created or datetime(2026, 9, 1, tzinfo=UTC))
+                      created_at=created or datetime(2026, 9, 1, tzinfo=UTC),
+                      sources=TAXONOMY.included_sources(topics))
 
 
 class FakeSender:
@@ -240,8 +241,76 @@ def test_issue_content_and_files(tmp_path, live, feed):
     assert html_index(mail["html"], "Item 1") < html_index(mail["html"], "Item 2")
 
 
+def flat(text: str) -> str:
+    """``text`` with its line wrapping undone."""
+    return " ".join(text.split())
+
+
 def html_index(html: str, title_end: str) -> int:
     return html.index(title_end + "<")
+
+
+# ---------------------------------------------------------------- GitHub: an opt-in source filter
+
+GH = SourceConfig(id="gh-sassoftware", name="SAS Software (GitHub)", type=Feed.type)
+
+
+def gh_feed(feed) -> None:
+    feed["s"] = [item(1, "cloud:2")]
+    feed["gh-sassoftware"] = [item(n, tag, "gh-sassoftware") for n, tag in
+                              ((11, "cloud:3"), (12, "cloud:3"), (13, "cloud:2"), (14, "cloud:3"), (15, "sas-language:3"))]
+
+
+def test_github_items_reach_only_who_chose_github_capped_per_source(tmp_path, live, feed):
+    assert TAXONOMY.gated_sources == {"gh-sassoftware": "github"}
+    gh_feed(feed)
+    dev, plain = sub("dev", "weekly", ("cloud", "github")), sub("plain", "weekly", ("cloud",))
+    assert (dev.sources, plain.sources) == ({"gh-sassoftware"}, frozenset())
+    snd = FakeSender()
+    r = go(tmp_path, live, at(SUN), [dev, plain], sender=snd, sources=(SRC, GH))
+    # welcome rules: min score 2, at most 3 per source. dev: three GitHub 3s and the blog item;
+    # the GitHub 2 loses to the per-source cap (cut); the sas-language commit is not dev's topic.
+    assert statuses(r) == {"dev": ("welcome", "sent", 4), "plain": ("welcome", "sent", 1)}
+    assert delivered(live, "dev") == {1: 1, 11: 1, 12: 1, 14: 1, 13: 0}
+    # plain never gets (nor is marked as having got) a GitHub item, though it scores on cloud
+    assert delivered(live, "plain") == {1: 1}
+    to_dev, to_plain = snd.sent[0], snd.sent[1]
+    assert snd.to()[:2] == [[dev.email], [plain.email]]
+    assert "/gh-sassoftware/" in to_dev["html"] and "SAS Software (GitHub)" in to_dev["text"]
+    for part in ("html", "text"):
+        assert "/gh-sassoftware/" not in to_plain[part] and "SAS Software (GitHub)" not in to_plain[part]
+    # the footer names what each chose
+    assert "for: Cloud providers, GitHub code updates." in flat(to_dev["text"])
+    assert "GitHub code updates" in to_dev["html"]
+    assert "for: Cloud providers." in flat(to_plain["text"])
+    assert "GitHub code updates" not in flat(to_plain["text"]) and "GitHub code updates" not in to_plain["html"]
+
+    # plain adds GitHub later: the commits still inside the window were never delivered, so they come
+    plain2 = sub("plain", "weekly", ("cloud", "github"))
+    r = go(tmp_path, live, at(date(2026, 11, 15)), [dev, plain2], sender=snd, sources=(SRC, GH))
+    assert statuses(r) == {"dev": ("weekly", "sent", 0), "plain": ("weekly", "sent", 4)}
+    assert delivered(live, "plain") == {1: 1, 11: 1, 12: 1, 13: 1, 14: 1}
+    assert "GitHub code updates" in flat(snd.sent[-2]["text"])  # plain's (the admin email is last)
+
+
+def test_a_reader_without_github_never_waits_for_unscored_github_items(tmp_path, drydb, feed):
+    feed["gh-sassoftware"] = [item(11, "cloud:3", "gh-sassoftware")]
+    dev, plain = sub("dev", "daily", ("cloud", "github")), sub("plain", "daily", ("cloud",))
+    r = go(tmp_path, drydb, at(SUN), [dev, plain], mode="dry-run", sources=(SRC, GH), enrichment=None)  # no scoring
+    # dev waits for the commit to be scored; for plain it does not exist, so its (empty) welcome goes ahead
+    assert statuses(r) == {"dev": ("welcome", "waiting", 0), "plain": ("welcome", "dry-run", 0)}
+    assert delivered(drydb, "plain") == {}
+
+
+@pytest.mark.parametrize("pid, n_shown, has_github", [("dev", 4, True), ("plain", 1, False)])
+def test_preview_applies_the_github_filter(tmp_path, live, feed, pid, n_shown, has_github):
+    gh_feed(feed)
+    subs = [sub("dev", "weekly", ("cloud", "github")), sub("plain", "weekly", ("cloud",))]
+    snd = FakeSender()
+    r = go(tmp_path, live, at(SUN), subs, mode="preview", sender=snd, preview_as=pid, sources=(SRC, GH))
+    assert (r.preview.status, r.preview.n_shown) == ("preview", n_shown)
+    assert ("/gh-sassoftware/" in snd.sent[0]["html"]) is has_github
+    assert ("GitHub code updates" in flat(snd.sent[0]["text"])) is has_github
 
 
 # ---------------------------------------------------------------- welcome

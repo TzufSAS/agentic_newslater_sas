@@ -6,6 +6,10 @@ Firebase Auth uid)::
     {email, topics: [group and/or sub-topic ids], cadence: daily|weekly|monthly,
      created_at, active, profile_id?}
 
+``topics`` may also hold source filter group ids (e.g. ``github``, see digest/topics.py): they
+let a gated source's items through (``Subscriber.sources``) but choose no subject, so a record
+needs at least one id that selects a sub-topic.
+
 ``profile_id`` is the key everything inside the digest uses (SQLite rows, run stats, logs).
 It is the record's admin-set ``profile_id`` when present, else ``"fb-"`` + a hash of the uid.
 The email address exists only in memory, on ``Subscriber.email``, and in the To: header of the
@@ -45,9 +49,13 @@ class Subscriber:
     uid: str  # record id (Firestore doc id = Firebase Auth uid)
     email: str = field(repr=False)  # NEVER logged or stored; repr must not show it
     topics: frozenset[str]  # expanded sub-topic ids (Taxonomy.resolve)
-    choices: tuple[str, ...]  # the known ids as chosen (groups and/or sub-topics), for the footer
+    choices: tuple[str, ...]  # the known ids as chosen (groups, filter groups, sub-topics), for the footer
     cadence: str  # daily | weekly | monthly
     created_at: datetime  # tz-aware, normalised to UTC
+    # Gated source ids this subscriber lets through (Taxonomy.included_sources(choices)), e.g.
+    # {"gh-sassoftware"} for one who chose `github`. Items of a gated source not in here are
+    # never picked for them (select.pick).
+    sources: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         if not isinstance(self.profile_id, str) or not _PROFILE_ID.fullmatch(self.profile_id):
@@ -56,7 +64,10 @@ class Subscriber:
             raise ValueError(f"cadence must be one of {', '.join(CADENCES)}")
         if not isinstance(self.created_at, datetime) or self.created_at.utcoffset() is None:
             raise ValueError("created_at must be a timezone-aware datetime")
+        if isinstance(self.sources, str):  # a lone source id, not a set of one-letter ids
+            raise TypeError("sources must be a set of source ids, not a str")
         object.__setattr__(self, "created_at", self.created_at.astimezone(UTC))
+        object.__setattr__(self, "sources", frozenset(self.sources))
 
 
 @dataclass(frozen=True)
@@ -126,9 +137,10 @@ def parse_record(
 
     Raises ValueError, with a message that never contains the email address, when the record is
     malformed: not a mapping, ``active`` missing or not a bool, bad or missing email (same check
-    as ``digest.send``), no known topic at all, cadence not in ``CADENCES``, ``created_at`` not
-    a timezone-aware datetime or an ISO-8601 string with an offset, or a ``profile_id`` override
-    that doesn't match ``^[a-z0-9][a-z0-9_-]*$``.
+    as ``digest.send``), no known topic at all, known topics that select no sub-topic (only
+    source filter groups such as ``github``: "no subject topics chosen"), cadence not in
+    ``CADENCES``, ``created_at`` not a timezone-aware datetime or an ISO-8601 string with an
+    offset, or a ``profile_id`` override that doesn't match ``^[a-z0-9][a-z0-9_-]*$``.
     """
     if not isinstance(uid, str) or not uid.strip():
         raise ValueError("record id (uid) is empty")
@@ -168,16 +180,19 @@ def parse_record(
     choices: dict[str, None] = {}  # known ids as chosen, in order, de-duplicated
     unknown: dict[str, None] = {}
     for raw in raw_topics:
-        known, bad = taxonomy.resolve([raw])
+        _, bad = taxonomy.resolve([raw])
         if bad:
             unknown.update((u, None) for u in bad)
-        elif known:
+        else:  # a sub-topic, a group, or a source filter group (known, selects no sub-topic)
             choices[raw] = None
     if not choices:
         if unknown:
             raise ValueError(f"no known topics (unknown ids: {_show_ids(unknown)})")
         raise ValueError("topics is empty")
     topics, _ = taxonomy.resolve(choices)
+    if not topics:  # e.g. only `github`: a source filter adds to subjects, it is not one
+        extra = f"; unknown ids: {_show_ids(unknown)}" if unknown else ""
+        raise ValueError(f"no subject topics chosen (only source filters: {_show_ids(choices)}{extra})")
 
     warnings = [f"unknown topic ids ignored: {_show_ids(unknown)}"] if unknown else []
     subscriber = Subscriber(
@@ -188,6 +203,7 @@ def parse_record(
         choices=tuple(choices),
         cadence=cadence,
         created_at=created_at,
+        sources=taxonomy.included_sources(choices),
     )
     return subscriber, warnings
 

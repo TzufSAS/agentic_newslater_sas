@@ -415,9 +415,20 @@ h1 {
   border-radius: 12px;
 }
 
-.group.is-whole {
+.group.is-whole,
+.group.is-on {
   background: var(--tint);
   border-color: var(--blue);
+}
+
+/* A source filter (e.g. GitHub code updates): one checkbox and a note, no chips. Dashed while
+   off: it adds to the chosen subjects rather than being one. */
+.group-filter {
+  border-style: dashed;
+}
+
+.group-filter.is-on {
+  border-style: solid;
 }
 
 @media (min-width: 640px) {
@@ -425,6 +436,10 @@ h1 {
     grid-template-columns: 14rem 1fr;
     gap: 16px 24px;
     padding: 18px 20px;
+  }
+
+  .group-filter {
+    grid-template-columns: 1fr;
   }
 }
 
@@ -451,6 +466,16 @@ h1 {
   line-height: 1.4;
 }
 
+.filter-note {
+  display: block;
+  max-width: 36rem;
+  margin-block-start: 4px;
+  color: var(--ink-soft);
+  font-size: 0.9375rem;
+  font-weight: 400;
+  line-height: 1.5;
+}
+
 .box {
   position: relative;
   flex: none;
@@ -471,12 +496,14 @@ h1 {
 }
 
 .group-check:checked + .box,
-.group-check:indeterminate + .box {
+.group-check:indeterminate + .box,
+.filter-check:checked + .box {
   background: var(--blue);
   border-color: var(--blue);
 }
 
-.group-check:checked + .box::after {
+.group-check:checked + .box::after,
+.filter-check:checked + .box::after {
   opacity: 1;
   width: 6px;
   height: 11px;
@@ -493,7 +520,8 @@ h1 {
   transform: translate(-50%, -50%);
 }
 
-.group-check:focus-visible + .box {
+.group-check:focus-visible + .box,
+.filter-check:focus-visible + .box {
   outline: 3px solid var(--focus);
   outline-offset: 2px;
 }

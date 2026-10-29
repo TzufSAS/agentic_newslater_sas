@@ -1,8 +1,9 @@
 // Tests for web/firestore.rules on the Firestore emulator. Run from web/:
 //   npm run test:rules
 // (firebase emulators:exec starts the emulator for project demo-sas-digest: a demo- project is
-// offline and never touches a real one; it needs Java 21). The company domain and the allowed
-// topic ids are read from web/site.yaml and the generated rules, so the tests follow topics.yaml.
+// offline and never touches a real one; it needs Java 21). The company domain, the allowed topic ids
+// and the source filter ids are read from web/site.yaml, the generated rules and topics.json, so the
+// tests follow topics.yaml.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { after, before, beforeEach, describe, test } from 'node:test';
@@ -27,10 +28,14 @@ const read = (path) => readFileSync(new URL(path, WEB), 'utf8');
 
 const RULES = read('firestore.rules');
 const DOMAIN = read('site.yaml').match(/^domain:\s*["']?([^\s"'#]+)/m)?.[1]?.toLowerCase();
-const ALLOWED = [
-  ...(RULES.match(/function allowedTopicIds\(\)\s*\{\s*return\s*\[([^\]]*)\]/)?.[1] ?? '').matchAll(/'([^']+)'/g),
+const ruleIds = (name) => [
+  ...(RULES.match(new RegExp(`function ${name}\\(\\)\\s*\\{\\s*return\\s*\\[([^\\]]*)\\]`))?.[1] ?? '').matchAll(/'([^']+)'/g),
 ].map((m) => m[1]);
+const ALLOWED = ruleIds('allowedTopicIds');
+const RULE_FILTERS = ruleIds('filterTopicIds');
 const TOPICS = JSON.parse(read('public/topics.json'));
+// Source filter groups (e.g. github): allowed, but never enough on their own.
+const FILTER_IDS = TOPICS.groups.filter((g) => g.filter === true).map((g) => g.id);
 
 const ALICE = 'alice-uid';
 const BOB = 'bob-uid';
@@ -38,8 +43,9 @@ const ALICE_EMAIL = `alice@${DOMAIN}`;
 const KEYS = ['email', 'topics', 'cadence', 'created_at', 'active'];
 
 // A group id (= the whole group) and a sub-topic id from another group.
-const GROUP_ID = TOPICS.groups[0].id;
-const TOPIC_ID = TOPICS.groups[1].topics[0].id;
+const SUBJECTS = TOPICS.groups.filter((g) => g.filter !== true);
+const GROUP_ID = SUBJECTS[0].id;
+const TOPIC_ID = SUBJECTS[1].topics[0].id;
 
 let env;
 
@@ -79,6 +85,8 @@ describe('firestore.rules', () => {
   before(async () => {
     assert.ok(DOMAIN, 'web/site.yaml has no domain');
     assert.ok(ALLOWED.length > 0, 'no allowedTopicIds() list in web/firestore.rules');
+    assert.match(RULES, /function filterTopicIds\(\)/, 'no filterTopicIds() list in web/firestore.rules');
+    assert.deepEqual(RULE_FILTERS, [...FILTER_IDS].sort(), 'filterTopicIds() differs from the filter groups');
     for (const group of TOPICS.groups) {
       assert.ok(ALLOWED.includes(group.id), `group ${group.id} missing from the rules`);
       for (const topic of group.topics) {
@@ -118,6 +126,25 @@ describe('firestore.rules', () => {
 
     test('every allowed id at once (up to 40) is allowed', async () => {
       await assertSucceeds(setDoc(subscriberRef(userDb()), subscription({ topics: ALLOWED.slice(0, 40) })));
+    });
+
+    for (const filterId of FILTER_IDS) {
+      test(`the source filter ${filterId} next to a group is allowed`, async () => {
+        await assertSucceeds(setDoc(subscriberRef(userDb()), subscription({ topics: [GROUP_ID, filterId] })));
+      });
+
+      test(`the source filter ${filterId} next to a sub-topic is allowed`, async () => {
+        await assertSucceeds(setDoc(subscriberRef(userDb()), subscription({ topics: [filterId, TOPIC_ID] })));
+      });
+
+      test(`denied: the source filter ${filterId} alone`, async () => {
+        await assertFails(setDoc(subscriberRef(userDb()), subscription({ topics: [filterId] })));
+      });
+    }
+
+    test('denied: only source filters, all of them', async () => {
+      if (!FILTER_IDS.length) return;
+      await assertFails(setDoc(subscriberRef(userDb()), subscription({ topics: FILTER_IDS })));
     });
 
     // Identity: the document is otherwise valid (its email equals the token's).
