@@ -704,7 +704,8 @@ def test_cli_dry_run_without_subscribers_collects_and_scores_with_the_repo_topic
     (call,) = client.calls
     sent = request_topics(call)
     assert [t["id"] for t in sent["sub_topics"]] == list(TAXONOMY.topic_ids)
-    assert [g["id"] for g in sent["groups"]] == list(TAXONOMY.group_ids)
+    assert [g["id"] for g in sent["groups"]] == [g.id for g in TAXONOMY.scored_groups]
+    assert "github" in TAXONOMY.group_ids and "github" not in [g["id"] for g in sent["groups"]]  # a source filter
     with Store(tmp_path / "dry-run.db") as s:
         urls = [f"https://news.test/s/{n}" for n in (1, 2)]
         shared = s.get_shared(urls, min_taxonomy_version=TAXONOMY.version)

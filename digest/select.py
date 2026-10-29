@@ -2,8 +2,8 @@
 
 Pure functions (no I/O, no store access). The caller loads the candidates (items in the
 issue's window not yet delivered to the subscriber, each with its shared Claude output from
-``Store.get_shared``) and the subscriber's expanded sub-topic ids (``Taxonomy.resolve``), then
-records the outcome:
+``Store.get_shared``), the subscriber's expanded sub-topic ids (``Taxonomy.resolve``) and the
+gated sources they let through (``Taxonomy.included_sources``), then records the outcome:
 
 - ``shown``: the issue's items, in display order (score desc, then newest published first,
   undated last, then url). Delivered with shown=1.
@@ -14,6 +14,10 @@ records the outcome:
   if the subscriber later adds topics, they can still appear.
 - ``n_unscored``: candidates without shared enrichment (Claude could not score them yet).
   Never shown, never delivered; a later run may score them.
+- ``n_filtered``: candidates from a gated source (``Taxonomy.gated_sources``, e.g. GitHub) that
+  the subscriber did not let through, scored or not. Skipped before anything else: neither
+  shown, cut nor counted above, and NOT marked delivered, so if the subscriber later adds the
+  filter group, the ones still inside the window can appear.
 
 Duplicate urls among the candidates are a caller bug in principle; the first occurrence is
 kept and later ones are ignored (not counted anywhere).
@@ -44,6 +48,7 @@ class Selection:
     cut: tuple[str, ...]  # urls that met min_score but were cut by the per-source or total cap (ranking order)
     n_below_min: int  # scored candidates under min_score (incl. 0 = no matching sub-topic)
     n_unscored: int  # candidates with no shared enrichment (never shown, never delivered)
+    n_filtered: int = 0  # candidates from a gated source not let through (never shown, never delivered)
 
 
 def subscriber_score(
@@ -88,28 +93,37 @@ def pick(
     cap: int,
     per_source_cap: int,
     min_score: int,
+    sources: frozenset[str] = frozenset(),
 ) -> Selection:
     """Select one subscriber's issue from ``candidates`` (see the module docstring).
 
-    Qualifying items (score >= ``min_score``) are ranked by score desc, then newest
-    published first (undated last), then url. Walking the ranking, an item whose source
-    already has ``per_source_cap`` items shown is cut; once ``cap`` items are shown, every
-    remaining qualifying item is cut. The per-source count covers shown items only.
+    A candidate whose source is gated (``taxonomy.gated_sources``) and not in ``sources`` (the
+    subscriber's ``Subscriber.sources``) is skipped and counted in ``n_filtered``. The others
+    qualify with score >= ``min_score`` and are ranked by score desc, then newest published
+    first (undated last), then url. Walking the ranking, an item whose source already has
+    ``per_source_cap`` items shown is cut; once ``cap`` items are shown, every remaining
+    qualifying item is cut. The per-source count covers shown items only.
 
     ValueError if cap < 1, per_source_cap < 1, min_score is not in 1..3, or a candidate's
-    shared enrichment belongs to a different url than its item.
+    shared enrichment belongs to a different url than its item. TypeError if ``sources`` is a str.
     """
     _check_int("cap", cap, 1)
     _check_int("per_source_cap", per_source_cap, 1)
     _check_int("min_score", min_score, MIN_SCORE, MAX_SCORE)
+    if isinstance(sources, str):  # `s in "gh-x"` would be a substring test
+        raise TypeError("sources must be a set of source ids, not a str")
+    blocked = {s for s in taxonomy.gated_sources if s not in sources}
 
     seen: set[str] = set()
     qualifying: list[Pick] = []
-    n_below_min = n_unscored = 0
+    n_below_min = n_unscored = n_filtered = 0
     for item, shared in candidates:
         if item.url in seen:
             continue
         seen.add(item.url)
+        if item.source_id in blocked:  # before the unscored check: never makes anyone wait
+            n_filtered += 1
+            continue
         if shared is None:
             n_unscored += 1
             continue
@@ -131,4 +145,5 @@ def pick(
         else:
             shown.append(p)
             per_source[source] = per_source.get(source, 0) + 1
-    return Selection(shown=tuple(shown), cut=tuple(cut), n_below_min=n_below_min, n_unscored=n_unscored)
+    return Selection(shown=tuple(shown), cut=tuple(cut), n_below_min=n_below_min, n_unscored=n_unscored,
+                     n_filtered=n_filtered)

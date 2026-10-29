@@ -26,6 +26,7 @@ EXPECTED_TREE = [
     ("sas-programming", ["sas-language", "sas9-migration"]),
     ("viya-admin", ["deployment-kubernetes", "security-upgrades"]),
     ("learning-events", ["tutorials", "events-training"]),
+    ("github", []),  # a source filter, not a subject
     ("other", []),
 ]
 
@@ -73,6 +74,34 @@ def test_default_path_is_repo_topics_yaml(monkeypatch, real):
 
 def test_real_resolve_group(real):
     assert real.expand(["ai-agents"]) == {"sas-ram", "agent-frameworks", "genai-llms"}
+
+
+def test_real_github_is_the_only_source_filter(real):
+    github = real.group("github")
+    assert github.is_filter and github.include_source == "gh-sassoftware"
+    assert github.topics == () and github.subscribable
+    assert (github.label, github.label_he) == ("GitHub code updates", "עדכוני קוד מ-GitHub")
+    assert github.note_he == "מפורט וטכני – מתאים בעיקר למפתחים ולאדמינים. מוסיף עדכוני GitHub רק בנושאים שבחרת."
+    assert real.filter_groups == (github,)
+    assert real.gated_sources == {"gh-sassoftware": "github"}
+    assert [g.id for g in real.scored_groups] == [g for g, _ in EXPECTED_TREE if g != "github"]
+    assert all(not g.note_he for g in real.groups if g.id != "github")
+    assert real.version == 1  # a source filter changes no scoring meaning: no re-scoring
+
+
+def test_real_gated_sources_exist_in_sources_yaml(real):
+    from digest.registry import load_registry
+
+    ids = {s.id for s in load_registry(REPO / "sources.yaml")}
+    assert set(real.gated_sources) <= ids
+
+
+def test_real_github_selects_no_sub_topic_but_lets_its_source_through(real):
+    assert real.resolve(["github"]) == (frozenset(), ())
+    assert real.resolve(["github", "cloud"]) == (frozenset({"cloud"}), ())
+    assert real.included_sources(["cloud", "github"]) == {"gh-sassoftware"}
+    assert real.included_sources(["cloud", "ai-agents"]) == frozenset()
+    assert real.summarize(["github", "cloud"]) == ["Cloud providers", "GitHub code updates"]
 
 
 # --- small taxonomies written to tmp_path ---------------------------------------------------
@@ -130,6 +159,14 @@ def test_whitespace_normalised_and_optional_fields(tmp_path):
     assert t.topic("alpha-one").description == "Line one line two."
     assert t.group("other").topics == ()
     assert t.retired == {}
+
+
+def test_note_he_on_any_group_is_optional_and_one_line(tmp_path):
+    d = _base()
+    d["groups"][0]["note_he"] = "  שורה\n  אחת "
+    t = load_taxonomy(_write(tmp_path, d))
+    assert t.group("alpha").note_he == "שורה אחת"
+    assert t.group("beta").note_he == "" and not t.group("beta").is_filter
 
 
 def test_retired_null_is_empty(tmp_path):
@@ -221,6 +258,135 @@ INVALID = {
 @pytest.mark.parametrize("mutate,pattern", INVALID.values(), ids=INVALID.keys())
 def test_invalid_taxonomy_rejected(tmp_path, mutate, pattern):
     d = _base()
+    mutate(d)
+    p = _write(tmp_path, d)
+    with pytest.raises(ValueError) as e:
+        load_taxonomy(p)
+    assert str(p) in str(e.value)
+    assert re.search(pattern, str(e.value)), str(e.value)
+
+
+# --- source filter groups (include_source) -----------------------------------------------------
+
+FILTER = {"id": "code", "label": "Code updates", "label_he": "קוד", "note_he": "רק בנושאים שבחרת.",
+          "include_source": "gh-x", "topics": []}
+
+
+def _with_filter(**over):
+    """BASE plus the filter group ``code`` (source ``gh-x``) before 'other', and a retired id for it."""
+    d = _base()
+    d["groups"].insert(2, {**FILTER, **over})
+    d["retired"]["old-code"] = "code"
+    return d
+
+
+@pytest.fixture
+def ftax(tmp_path):
+    return load_taxonomy(_write(tmp_path, _with_filter()))
+
+
+def test_filter_group_loads(ftax):
+    code = ftax.group("code")
+    assert code == Group("code", "Code updates", "קוד", (), include_source="gh-x", note_he="רק בנושאים שבחרת.")
+    assert code.is_filter and code.subscribable
+    assert ftax.group_ids == ("alpha", "beta", "code", "other")  # one namespace
+    assert ftax.topic_ids == ("alpha-one", "alpha-two", "beta-one")
+    assert [g.id for g in ftax.scored_groups] == ["alpha", "beta", "other"]
+    assert ftax.filter_groups == (code,)
+    assert ftax.gated_sources == {"gh-x": "code"}
+
+
+def test_filter_group_may_omit_its_empty_topics_and_its_note(tmp_path):
+    d = _with_filter()
+    del d["groups"][2]["topics"], d["groups"][2]["note_he"]
+    t = load_taxonomy(_write(tmp_path, d))
+    assert t.group("code").topics == () and t.group("code").note_he == ""
+
+
+def test_two_filter_groups_for_two_sources(tmp_path):
+    d = _with_filter()
+    d["groups"].insert(3, {**FILTER, "id": "videos", "label": "Videos", "include_source": "yt-y"})
+    t = load_taxonomy(_write(tmp_path, d))
+    assert t.gated_sources == {"gh-x": "code", "yt-y": "videos"}
+    assert t.included_sources(["videos", "alpha"]) == {"yt-y"}
+    assert t.included_sources(["videos", "code"]) == {"gh-x", "yt-y"}
+    assert t.summarize(["videos", "beta", "code"]) == ["Beta", "Code updates", "Videos"]  # filters: file order
+
+
+def test_gated_sources_is_read_only(ftax):
+    with pytest.raises(TypeError):
+        ftax.gated_sources["gh-y"] = "code"  # type: ignore[index]
+
+
+def test_resolve_filter_group_is_known_and_selects_nothing(ftax):
+    assert ftax.resolve(["code"]) == (frozenset(), ())
+    assert ftax.resolve(["code", "alpha-one"]) == (frozenset({"alpha-one"}), ())
+    assert ftax.resolve(["old-code"]) == (frozenset(), ())  # retired -> the filter group
+    assert ftax.expand(["code", "beta"]) == {"beta-one"}
+    assert ftax.expand(["code"]) == frozenset()  # known: no ValueError
+
+
+@pytest.mark.parametrize("ids, expected", [
+    (["code"], {"gh-x"}),
+    (["alpha", "code", "beta-one"], {"gh-x"}),
+    (["old-code"], {"gh-x"}),  # retired ids are mapped
+    ("code", {"gh-x"}),  # a lone id
+    (iter(["beta", "code"]), {"gh-x"}),
+    (["alpha", "beta-one"], set()),
+    (["zeta", "other", None, 3, ["code"]], set()),
+    ([], set()),
+])
+def test_included_sources(ftax, ids, expected):
+    assert ftax.included_sources(ids) == frozenset(expected)
+
+
+def test_included_sources_without_filter_groups(tax):
+    assert tax.gated_sources == {} and tax.filter_groups == ()
+    assert tax.included_sources(["alpha", "beta"]) == frozenset()
+
+
+def test_summarize_lists_a_chosen_filter_group_after_the_subjects(ftax):
+    assert ftax.summarize(["code", "alpha-one"]) == ["Alpha-One", "Code updates"]
+    assert ftax.summarize(["beta", "code", "alpha"]) == ["Alpha", "Beta", "Code updates"]
+    assert ftax.summarize(["old-code", "beta"]) == ["Beta", "Code updates"]
+    assert ftax.summarize(["code"]) == ["Code updates"]
+    assert ftax.summarize(iter(["code", "beta"])) == ["Beta", "Code updates"]  # an iterator is read once
+    assert ftax.summarize("code") == ["Code updates"]
+    assert ftax.summarize(["alpha"]) == ["Alpha"]  # not chosen: not listed
+
+
+def _insert(group):
+    def mutate(d):
+        d["groups"].insert(3, group)
+    return mutate
+
+
+INVALID_FILTER = {
+    "filter group with sub-topics": (
+        _set(["groups", 2, "topics"], [_topic("code-one")]), r"group 'code' has include_source, so it must have no sub-topics"),
+    "filter group not subscribable": (
+        _set(["groups", 2, "subscribable"], False), r"group 'code' has include_source, so it must be subscribable"),
+    "two groups for one source": (
+        _insert({**FILTER, "id": "code-two"}), r"groups 'code' and 'code-two' both have include_source 'gh-x'"),
+    "include_source blank": (_set(["groups", 2, "include_source"], ""), r"\('code'\)\.include_source: String should match"),
+    "include_source with a space": (_set(["groups", 2, "include_source"], "gh x"), r"include_source: String should match"),
+    "include_source upper case": (_set(["groups", 2, "include_source"], "GH-x"), r"include_source: String should match"),
+    "include_source not a string": (_set(["groups", 2, "include_source"], 5), r"\('code'\)\.include_source"),
+    "include_source null is a subject group without sub-topics": (
+        _set(["groups", 2, "include_source"], None), r"group 'code' has no sub-topics"),
+    "other with include_source": (_set(["groups", 3, "include_source"], "gh-y"), r"'other' cannot have include_source"),
+    "subject group without sub-topics next to a filter": (
+        _set(["groups", 1, "topics"], []), r"group 'beta' has no sub-topics"),
+    "note_he blank": (_set(["groups", 2, "note_he"], "  \n "), r"\('code'\)\.note_he: must not be blank"),
+    "note_he not a string": (_set(["groups", 2, "note_he"], 3), r"\('code'\)\.note_he"),
+    "filter id clashes with a sub-topic": (_set(["groups", 2, "id"], "beta-one"), r"duplicate id 'beta-one'"),
+    "unknown key on a filter group": (_set(["groups", 2, "include_sources"], "gh-x"), r"include_sources: unknown key"),
+}
+
+
+@pytest.mark.parametrize("mutate,pattern", INVALID_FILTER.values(), ids=INVALID_FILTER.keys())
+def test_invalid_filter_group_rejected(tmp_path, mutate, pattern):
+    d = _with_filter()
     mutate(d)
     p = _write(tmp_path, d)
     with pytest.raises(ValueError) as e:

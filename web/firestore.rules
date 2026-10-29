@@ -34,6 +34,7 @@ service cloud.firestore {
         'forecasting-optimization',
         'fraud-risk-compliance',
         'genai-llms',
+        'github',
         'intelligent-decisioning',
         'learning-events',
         'ml-mlops',
@@ -55,8 +56,15 @@ service cloud.firestore {
       ];
     }
 
+    // Ids that only add a source to the chosen subjects (groups with include_source in topics.yaml,
+    // e.g. GitHub code updates) and choose no subject themselves (sorted; generated).
+    function filterTopicIds() {
+      return ['github'];
+    }
+
     // The document the page writes: exactly these fields, the signed-in address, a known cadence,
-    // 1-40 distinct known topic ids, the server's timestamp and active == true.
+    // 1-40 distinct known topic ids of which at least one is not a source filter, the server's
+    // timestamp and active == true.
     function isValidNewSubscription(sub) {
       return sub.keys().hasAll(['email', 'topics', 'cadence', 'created_at', 'active'])
         && sub.keys().hasOnly(['email', 'topics', 'cadence', 'created_at', 'active'])
@@ -67,6 +75,7 @@ service cloud.firestore {
         && sub.topics.size() <= 40
         && sub.topics.toSet().size() == sub.topics.size()
         && sub.topics.toSet().hasOnly(allowedTopicIds())
+        && sub.topics.toSet().difference(filterTopicIds().toSet()).size() >= 1
         && sub.created_at == request.time
         && sub.active == true;
     }

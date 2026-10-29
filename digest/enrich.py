@@ -292,15 +292,18 @@ def _safe_json(value: Any) -> str:
 
 
 def _group_ids(taxonomy: Taxonomy) -> list[str]:
-    """The groups Claude may pick, file order. OTHER_GROUP is always one of them: the prompt
-    sends unscored and injected items there (topics.yaml lists it; a hand-built one may not)."""
-    ids = list(taxonomy.group_ids)
+    """The groups Claude may pick, file order: ``taxonomy.scored_groups``, so never a source
+    filter group (e.g. ``github``: it filters a source, it is not a subject). OTHER_GROUP is
+    always one of them: the prompt sends unscored and injected items there (topics.yaml lists
+    it; a hand-built one may not)."""
+    ids = [g.id for g in taxonomy.scored_groups]
     return ids if OTHER_GROUP in ids else [*ids, OTHER_GROUP]
 
 
 def _topics_json(taxonomy: Taxonomy) -> str:
-    """The <topics> block. Our own data, so plain JSON (labels keep their "&")."""
-    labels = {g.id: g.label for g in taxonomy.groups}
+    """The <topics> block (scored groups and their sub-topics; source filter groups have no
+    sub-topics and are left out). Our own data, so plain JSON (labels keep their "&")."""
+    labels = {g.id: g.label for g in taxonomy.scored_groups}
     return json.dumps(
         {
             "groups": [{"id": g, "label": labels.get(g, "Other")} for g in _group_ids(taxonomy)],

@@ -5,6 +5,12 @@ gives every item one primary group and a 1-3 score for each sub-topic it is rele
 (sparse: a sub-topic it doesn't list scores 0). A subscriber picks sub-topic ids and/or group
 ids; a group id means all of that group's sub-topics, present and future.
 
+A group with ``include_source`` (e.g. ``github`` -> ``gh-sassoftware``) is a source filter, not
+a subject: it has no sub-topics, Claude never scores against it, and choosing it only lets that
+source's items through. Items of such a gated source reach only the subscribers who chose its
+group, and only when they score on their other (subject) sub-topics. Choosing filter groups and
+nothing else selects no sub-topic, which subscribers.py rejects.
+
 Group and sub-topic ids share one namespace and are permanent once live (they are stored in
 subscriber records): never rename or delete one, map it in ``retired`` instead. Bump
 ``version`` when the meaning of existing topics changes; items scored under an older version
@@ -17,6 +23,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
+from types import MappingProxyType
 from typing import Annotated, Any
 
 import pydantic
@@ -26,6 +33,7 @@ DEFAULT_TOPICS_PATH = Path("topics.yaml")
 OTHER_GROUP = "other"  # catch-all group: Claude may pick it, nobody can subscribe to it
 
 _ID = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+_SOURCE_ID = re.compile(r"^[a-z0-9][a-z0-9-]*$")  # as SourceConfig.id (digest/sources/base.py)
 
 
 @dataclass(frozen=True)
@@ -42,10 +50,17 @@ class Topic:
 @dataclass(frozen=True)
 class Group:
     id: str
-    label: str
-    label_he: str
+    label: str  # English, used in emails
+    label_he: str  # Hebrew, used on the subscription page
     topics: tuple[Topic, ...]
     subscribable: bool = True  # False only for OTHER_GROUP
+    # A source filter group (no sub-topics): choosing it lets this source id's items through.
+    include_source: str | None = None
+    note_he: str = ""  # optional one-line Hebrew note shown under the group on the page
+
+    @property
+    def is_filter(self) -> bool:
+        return self.include_source is not None
 
 
 @dataclass(frozen=True)
@@ -66,7 +81,25 @@ class Taxonomy:
 
     @property
     def group_ids(self) -> tuple[str, ...]:
+        """Every group id, source filter groups included (one id namespace)."""
         return tuple(g.id for g in self.groups)
+
+    @property
+    def scored_groups(self) -> tuple[Group, ...]:
+        """The groups Claude may pick as an item's primary group: all but the source filter
+        groups (OTHER_GROUP included). File order."""
+        return tuple(g for g in self.groups if not g.is_filter)
+
+    @property
+    def filter_groups(self) -> tuple[Group, ...]:
+        """The source filter groups (those with ``include_source``), file order."""
+        return tuple(g for g in self.groups if g.is_filter)
+
+    @cached_property
+    def gated_sources(self) -> Mapping[str, str]:
+        """Source id -> the filter group that lets its items through. A source listed here
+        reaches only the subscribers who chose that group (see ``included_sources``)."""
+        return MappingProxyType({g.include_source: g.id for g in self.filter_groups})
 
     # Lookup tables, built on first use. cached_property writes to the instance __dict__
     # directly, so it works on a frozen (non-slots) dataclass and stays out of eq/repr.
@@ -94,7 +127,8 @@ class Taxonomy:
         """(sub-topic ids selected by ``ids``, ids that are unknown).
 
         Retired ids are first mapped to their replacement. A group id selects all its
-        sub-topics; OTHER_GROUP (not subscribable) counts as unknown. Never raises.
+        sub-topics; a source filter group id is known but selects none (see
+        ``included_sources``); OTHER_GROUP (not subscribable) counts as unknown. Never raises.
         """
         if isinstance(ids, str):  # a lone id, not an iterable of one-letter ids
             ids = (ids,)
@@ -114,6 +148,19 @@ class Taxonomy:
                 unknown[raw] = None
         return frozenset(selected), tuple(unknown)
 
+    def _chosen_filters(self, ids: Iterable[str]) -> list[Group]:
+        """The source filter groups named by ``ids`` (retired ids mapped), file order. Ids
+        that are not filter group ids (unknown, non-strings, subjects) are ignored."""
+        if isinstance(ids, str):
+            ids = (ids,)
+        live = {self.retired.get(raw, raw) for raw in ids if isinstance(raw, str)}
+        return [g for g in self.filter_groups if g.id in live]
+
+    def included_sources(self, ids: Iterable[str]) -> frozenset[str]:
+        """The gated source ids (``gated_sources``) that ``ids`` let through: the
+        ``include_source`` of every source filter group among them. Never raises."""
+        return frozenset(g.include_source for g in self._chosen_filters(ids))
+
     def expand(self, ids: Iterable[str]) -> frozenset[str]:
         """Like ``resolve`` but raises ValueError naming the unknown ids, if any."""
         selected, unknown = self.resolve(ids)
@@ -126,8 +173,12 @@ class Taxonomy:
 
         Taxonomy order. A group whose sub-topics are all chosen (via its group id or one by
         one) shows its group label once; otherwise each chosen sub-topic shows its own label.
+        Chosen source filter groups (e.g. "GitHub code updates") follow, after the subjects.
         Retired ids are mapped; unknown ids and OTHER_GROUP are skipped. No duplicates.
         """
+        if isinstance(choices, str):
+            choices = (choices,)
+        choices = list(choices)  # read twice below
         selected, _ = self.resolve(choices)
         labels: dict[str, None] = {}  # insertion-ordered set
         for group in self.groups:
@@ -136,6 +187,7 @@ class Taxonomy:
                 labels[group.label] = None
             else:
                 labels.update((t.label, None) for t in chosen)
+        labels.update((g.label, None) for g in self._chosen_filters(choices))
         return list(labels)
 
 
@@ -179,13 +231,25 @@ class _GroupSpec(_Spec):
     id: _Id
     label: pydantic.StrictStr
     label_he: pydantic.StrictStr
+    note_he: pydantic.StrictStr | None = None
     subscribable: pydantic.StrictBool = True
+    include_source: Annotated[pydantic.StrictStr, pydantic.StringConstraints(pattern=_SOURCE_ID.pattern)] | None = None
     topics: list[_TopicSpec] = []
 
     @pydantic.field_validator("label", "label_he")
     @classmethod
     def _clean(cls, v: str) -> str:
         return _one_line(v)
+
+    @pydantic.field_validator("note_he")
+    @classmethod
+    def _clean_note(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
+        try:
+            return _one_line(v)
+        except ValueError:
+            raise ValueError("must not be blank (leave the key out for no note)") from None
 
 
 class _FileSpec(_Spec):
@@ -259,12 +323,32 @@ def _check(path: Path, spec: _FileSpec) -> None:
         )
     if spec.groups[-1].id != OTHER_GROUP:
         raise ValueError(f"{path}: group {OTHER_GROUP!r} must be the last group")
+    gate: dict[str, str] = {}  # include_source -> the group that has it
     for g in spec.groups:
         if g.id == OTHER_GROUP:
             if g.subscribable:
                 raise ValueError(f"{path}: group {OTHER_GROUP!r} must have subscribable: false")
             if g.topics:
                 raise ValueError(f"{path}: group {OTHER_GROUP!r} must have no sub-topics (topics: [])")
+            if g.include_source is not None:
+                raise ValueError(f"{path}: group {OTHER_GROUP!r} cannot have include_source")
+        elif g.include_source is not None:
+            if not g.subscribable:
+                raise ValueError(
+                    f"{path}: group {g.id!r} has include_source, so it must be subscribable "
+                    "(it is a choice on the subscription page)"
+                )
+            if g.topics:
+                raise ValueError(
+                    f"{path}: group {g.id!r} has include_source, so it must have no sub-topics "
+                    "(topics: []): it filters a source and is never scored"
+                )
+            if g.include_source in gate:
+                raise ValueError(
+                    f"{path}: groups {gate[g.include_source]!r} and {g.id!r} both have "
+                    f"include_source {g.include_source!r} (at most one group per source)"
+                )
+            gate[g.include_source] = g.id
         elif not g.subscribable:
             raise ValueError(f"{path}: group {g.id!r}: only {OTHER_GROUP!r} may have subscribable: false")
         elif not g.topics:
@@ -316,6 +400,8 @@ def load_taxonomy(path: str | Path = DEFAULT_TOPICS_PATH) -> Taxonomy:
                 for t in g.topics
             ),
             subscribable=g.subscribable,
+            include_source=g.include_source,
+            note_he=g.note_he or "",
         )
         for g in spec.groups
     )

@@ -276,6 +276,74 @@ def test_non_string_topic_ids_are_unknown():
     assert warnings == ["unknown topic ids ignored: 'None', '7'"]
 
 
+# --- parse_record: source filter groups (e.g. github) ---------------------------------------
+
+FTAX = Taxonomy(
+    version=1,
+    guidance="g",
+    groups=(*TAX.groups[:2], Group("code", "Code updates", "קוד", (), include_source="gh-x"), TAX.groups[2]),
+    retired={**TAX.retired, "old-code": "code"},
+)
+
+
+def test_a_source_filter_choice_lets_its_source_through():
+    sub, warnings = parse_record("u", _record(topics=["alpha-one", "code"]), FTAX)
+    assert warnings == []
+    assert sub.topics == {"alpha-one"}  # selects no sub-topic of its own
+    assert sub.choices == ("alpha-one", "code")  # kept for the footer
+    assert sub.sources == {"gh-x"}
+    assert FTAX.summarize(sub.choices) == ["Alpha-One", "Code updates"]
+
+
+def test_without_the_filter_choice_no_source_is_let_through():
+    sub, _ = parse_record("u", _record(topics=["alpha", "beta-one"]), FTAX)
+    assert sub.sources == frozenset()
+
+
+def test_a_retired_id_of_a_filter_group_is_mapped():
+    sub, _ = parse_record("u", _record(topics=["old-code", "beta"]), FTAX)
+    assert sub.choices == ("old-code", "beta") and sub.sources == {"gh-x"} and sub.topics == {"beta-one"}
+
+
+@pytest.mark.parametrize("topics, extra", [
+    (["code"], ""),
+    (["code", "code"], ""),
+    (["old-code", "code"], ""),
+    (["code", "zeta", "other"], "; unknown ids: 'zeta', 'other'"),
+])
+def test_only_source_filters_is_no_subject(topics, extra):
+    shown = ", ".join(repr(t) for t in dict.fromkeys(topics) if t in ("code", "old-code"))
+    with pytest.raises(ValueError) as e:
+        parse_record("u", _record(email=SECRET, topics=topics), FTAX)
+    assert str(e.value) == f"no subject topics chosen (only source filters: {shown}{extra})"
+    assert "secret" not in str(e.value)
+    result = parse_records([("u", _record(email=SECRET, topics=topics))], FTAX)
+    assert result.subscribers == ()
+    assert result.problems == (f"subscriber u: {e.value}",)
+
+
+def test_real_github_choice(real):
+    sub, warnings = parse_record("u", _record(topics=["cloud", "github"]), real)
+    assert warnings == [] and sub.topics == {"cloud"} and sub.sources == {"gh-sassoftware"}
+    assert sub.choices == ("cloud", "github")
+    sub, _ = parse_record("u", _record(topics=["cloud"]), real)
+    assert sub.sources == frozenset()
+    with pytest.raises(ValueError, match="no subject topics chosen"):
+        parse_record("u", _record(topics=["github"]), real)
+
+
+def test_subscriber_sources_default_and_type():
+    assert _sub().sources == frozenset()
+    s = Subscriber(profile_id="p", uid="u", email="a@example.com", topics=frozenset({"alpha-one"}),
+                   choices=("alpha-one",), cadence="daily", created_at=datetime(2026, 9, 1, tzinfo=UTC),
+                   sources={"gh-x"})  # type: ignore[arg-type]
+    assert s.sources == frozenset({"gh-x"}) and isinstance(s.sources, frozenset)
+    with pytest.raises(TypeError, match="sources"):
+        Subscriber(profile_id="p", uid="u", email="a@example.com", topics=frozenset({"alpha-one"}),
+                   choices=("alpha-one",), cadence="daily", created_at=datetime(2026, 9, 1, tzinfo=UTC),
+                   sources="gh-x")  # type: ignore[arg-type]
+
+
 def test_long_and_many_unknown_ids_are_shortened():
     topics = ["x" * 100] + [f"bad{i}" for i in range(6)] + ["beta"]
     _, warnings = parse_record("u", _record(topics=topics), TAX)

@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from digest.topics import OTHER_GROUP, load_taxonomy
+from digest.topics import OTHER_GROUP, Group, Taxonomy, Topic, load_taxonomy
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
@@ -42,10 +42,14 @@ def taxonomy():
     return load_taxonomy(ROOT / "topics.yaml")
 
 
-def _rules_allowed_ids(rules: str) -> list[str]:
-    body = re.search(r"function allowedTopicIds\(\)\s*\{\s*return\s*\[([^\]]*)\]", rules)
-    assert body, "no allowedTopicIds() list in the rules"
+def _rules_ids(rules: str, function: str) -> list[str]:
+    body = re.search(rf"function {function}\(\)\s*\{{\s*return\s*\[([^\]]*)\]", rules)
+    assert body, f"no {function}() list in the rules"
     return re.findall(r"'([^']+)'", body.group(1))
+
+
+def _rules_allowed_ids(rules: str) -> list[str]:
+    return _rules_ids(rules, "allowedTopicIds")
 
 
 def test_check_passes_on_the_repo():
@@ -62,12 +66,29 @@ def test_topics_json_matches_the_taxonomy(taxonomy):
     assert [g["id"] for g in data["groups"]] == [g.id for g in expected]
     assert OTHER_GROUP not in {g["id"] for g in data["groups"]}
     for got, want in zip(data["groups"], expected, strict=True):
-        assert set(got) == {"id", "label", "label_he", "topics"}
+        keys = {"id", "label", "label_he", "topics"}
+        if want.note_he:
+            keys.add("note_he")
+            assert got["note_he"] == want.note_he
+        if want.is_filter:  # a source filter group: one checkbox, never a topic by itself
+            keys |= {"filter", "include_source"}
+            assert got["filter"] is True and got["include_source"] == want.include_source
+            assert got["topics"] == []
+        assert set(got) == keys
+        assert list(got)[-1] == "topics"
         assert (got["label"], got["label_he"]) == (want.label, want.label_he)
         assert [(t["id"], t["label"], t["label_he"]) for t in got["topics"]] == [
             (t.id, t.label, t.label_he) for t in want.topics
         ]
         assert all(set(t) == {"id", "label", "label_he"} for t in got["topics"])  # no descriptions
+
+
+def test_topics_json_has_the_github_filter_with_its_note():
+    data = json.loads((PUBLIC / "topics.json").read_text(encoding="utf-8"))
+    (github,) = [g for g in data["groups"] if g.get("filter")]
+    assert github["id"] == "github" and github["include_source"] == "gh-sassoftware"
+    assert github["note_he"].startswith("מפורט וטכני") and github["topics"] == []
+    assert data["groups"][-1] is github  # last: 'other' is not served
 
 
 def test_topics_json_is_deterministic_utf8():
@@ -94,6 +115,49 @@ def test_rules_allow_exactly_the_taxonomy_ids(taxonomy):
     ids = _rules_allowed_ids(rules)
     assert ids == sorted(expected)
     assert OTHER_GROUP not in ids
+
+
+def test_rules_need_one_id_besides_the_source_filters(taxonomy):
+    rules = (WEB / "firestore.rules").read_text(encoding="utf-8")
+    assert _rules_ids(rules, "filterTopicIds") == sorted(g.id for g in taxonomy.filter_groups) == ["github"]
+    assert set(_rules_ids(rules, "filterTopicIds")) <= set(_rules_allowed_ids(rules))
+    clause = "&& sub.topics.toSet().difference(filterTopicIds().toSet()).size() >= 1"
+    assert rules.count(clause) == 1
+    body = rules[rules.index("function isValidNewSubscription"):]
+    body = body[: body.index("}")]
+    assert body.index("hasOnly(allowedTopicIds())") < body.index(clause)  # after the list checks
+
+
+def _tiny(groups, retired=None) -> Taxonomy:
+    other = Group(OTHER_GROUP, "Other", "אחר", (), subscribable=False)
+    return Taxonomy(version=1, guidance="g", groups=(*groups, other), retired=retired or {})
+
+
+A = Group("alpha", "Alpha", "אלפא", (Topic("alpha-one", "alpha", "One", "אחד", "d"),), note_he="הערה")
+CODE = Group("code", "Code", "קוד", (), include_source="gh-x")
+
+
+def test_filter_ids_include_retired_ids_of_filter_groups():
+    tax = _tiny([A, CODE], retired={"old-code": "code", "old-one": "alpha-one"})
+    assert build_web.filter_ids(tax) == ["code", "old-code"]
+    assert build_web.allowed_ids(tax) == ["alpha", "alpha-one", "code", "old-code", "old-one"]
+    assert build_web.filter_ids(_tiny([A])) == []
+
+
+def test_render_topics_json_note_and_filter_keys():
+    data = json.loads(build_web.render_topics_json(_tiny([A, CODE])))
+    assert data["groups"] == [
+        {"id": "alpha", "label": "Alpha", "label_he": "אלפא", "note_he": "הערה",
+         "topics": [{"id": "alpha-one", "label": "One", "label_he": "אחד"}]},
+        {"id": "code", "label": "Code", "label_he": "קוד", "filter": True, "include_source": "gh-x", "topics": []},
+    ]
+
+
+def test_rules_without_filter_groups_have_an_empty_filter_list(site):
+    template = (WEB / "firestore.rules.tmpl").read_text(encoding="utf-8")
+    rules = build_web.render_rules(template, build_web.load_site(WEB / "site.yaml"), _tiny([A]))
+    assert "function filterTopicIds() {\n      return [];\n    }" in rules
+    assert _rules_allowed_ids(rules) == ["alpha", "alpha-one"]
 
 
 def test_rules_domain_regex(site):

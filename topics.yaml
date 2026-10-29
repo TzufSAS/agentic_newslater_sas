@@ -4,6 +4,12 @@
 # Two levels: groups and their sub-topics. Claude gives each item one primary group and a 1-3
 # score for each sub-topic it is relevant to; subscribers pick sub-topics and/or whole groups.
 #
+# A group with `include_source: <source id from sources.yaml>` is a source FILTER, not a subject:
+# it has no sub-topics (topics: []) and Claude never sees it. Items of that source reach only the
+# subscribers who chose the group, and only when they score on their other chosen sub-topics;
+# choosing filter groups alone is invalid. At most one group per source. Any group may have an
+# optional `note_he` (one line, shown under its name on the subscription page).
+#
 # Ids (groups and sub-topics share one namespace) are PERMANENT once live: they are stored in
 # subscriber records. Never rename or delete an id; to drop or merge one, remove it from
 # `groups` and map it to a live id under `retired`. Labels and descriptions may be edited freely.
@@ -204,6 +210,15 @@ groups:
         description: >-
           Webinars, conferences (such as SAS Innovate), courses, certifications and user
           groups.
+
+  # Source filter (see the top of this file): adds GitHub commits (gh-sassoftware), which are
+  # otherwise never delivered, to the subscriber's own subjects.
+  - id: github
+    label: GitHub code updates
+    label_he: עדכוני קוד מ-GitHub
+    note_he: "מפורט וטכני – מתאים בעיקר למפתחים ולאדמינים. מוסיף עדכוני GitHub רק בנושאים שבחרת."
+    include_source: gh-sassoftware
+    topics: []
 
   - id: other
     label: Other

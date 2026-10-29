@@ -5,7 +5,8 @@ shared Claude scoring call), once per run:
 
 - ``deliver_all``: on a send day, every subscriber that ``schedule.issue_spec`` says is due gets
   their issue (``select.pick`` over the items first seen since ``spec.window_start`` that were
-  not delivered to them yet, ranked on the shared scores).
+  not delivered to them yet, ranked on the shared scores; items of a gated source such as GitHub
+  only for those whose ``Subscriber.sources`` let it through).
 - ``preview_issue``: one subscriber's issue as if it were due now, emailed to the admin only.
 - ``send_admin``: the admin health email (source alerts, subscriber problems, failed sends).
 
@@ -263,7 +264,7 @@ class Candidates:
 def select_for(candidates: Candidates, sub: Subscriber, spec: schedule.IssueSpec, taxonomy: Taxonomy) -> Selection:
     r = spec.rules
     return pick(candidates(sub, spec), sub.topics, taxonomy,
-                cap=r.cap, per_source_cap=r.per_source_cap, min_score=r.min_score)
+                cap=r.cap, per_source_cap=r.per_source_cap, min_score=r.min_score, sources=sub.sources)
 
 
 def build_issue(
