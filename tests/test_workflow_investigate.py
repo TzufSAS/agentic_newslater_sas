@@ -427,3 +427,55 @@ def test_key_check_stops_early_with_the_api_error_and_never_shows_the_key(jobs, 
         assert '"model":"claude-sonnet-5-5"' in (fake / "argv").read_text()
         assert '"max_tokens":32000' in (fake / "argv").read_text()  # agent-sized, not a 16-token ping
     assert not list(tmp_path.glob("key-check-*")), "the header and response files are removed"
+
+
+_FAKE_INSTALLER_CURL = r"""#!/usr/bin/env bash
+# Stands in for `curl -fsSL https://claude.ai/install.sh`: prints an installer that puts a fake
+# claude in ~/.local/bin, which reports its version, entrypoint and arguments.
+cat << 'INSTALLER'
+version="${1:?}"
+mkdir -p "$HOME/.local/bin"
+cat > "$HOME/.local/bin/claude" << CLAUDE
+#!/usr/bin/env bash
+if [ "\$1" = --version ]; then echo "$version (fake Claude Code)"; exit 0; fi
+printf 'entrypoint=%s\n' "\$CLAUDE_CODE_ENTRYPOINT"
+printf 'arg=%s\n' "\$@"
+CLAUDE
+chmod +x "$HOME/.local/bin/claude"
+INSTALLER
+"""
+
+
+@needs_bash
+def test_the_action_runs_claude_code_through_the_entrypoint_wrapper(jobs, tmp_path):
+    """claude-code-action's entrypoint is refused for credit on this org (2026-10-29): the action
+    must get our wrapper, which starts the same pinned Claude Code as sdk-ts and passes every
+    argument through untouched."""
+    inv = jobs["investigate"]
+    names = [s.get("name") for s in inv["steps"]]
+    assert names.index("Install subprocess isolation") < names.index(
+        "Install Claude Code behind an entrypoint wrapper") < names.index("Investigate")
+    step = _step(inv, "Install Claude Code behind an entrypoint wrapper")
+    assert step["id"] == "claude"
+    assert step["env"]["CLAUDE_CODE_VERSION"] == "2.1.312"
+    assert _action_step(jobs)["with"]["path_to_claude_code_executable"] == "${{ steps.claude.outputs.path }}"
+
+    home, bin_dir, runner_temp = tmp_path / "home", tmp_path / "bin", tmp_path / "temp"
+    for d in (home, bin_dir, runner_temp):
+        d.mkdir()
+    (bin_dir / "curl").write_text(_FAKE_INSTALLER_CURL)
+    (bin_dir / "curl").chmod(0o755)
+    out = tmp_path / "gh_output"
+    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(home), "RUNNER_TEMP": str(runner_temp),
+           "GITHUB_OUTPUT": str(out), "CLAUDE_CODE_VERSION": "2.1.312"}
+    proc = _run_step(step["run"], env, tmp_path)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "2.1.312 (fake Claude Code)" in proc.stdout
+    wrapper = out.read_text().strip().removeprefix("path=")
+    assert wrapper == str(runner_temp / "claude-wrapper" / "claude")
+
+    run = subprocess.run([wrapper, "-p", "/investigate-source-errors a b", "--model", "x y"], capture_output=True,
+                         text=True, timeout=30, env={**env, "CLAUDE_CODE_ENTRYPOINT": "claude-code-github-action"})
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.splitlines() == ["entrypoint=sdk-ts", "arg=-p", "arg=/investigate-source-errors a b",
+                                       "arg=--model", "arg=x y"]

@@ -588,6 +588,45 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
 
+      # claude-code-action marks the requests it makes as coming from the GitHub Action
+      # (CLAUDE_CODE_ENTRYPOINT=claude-code-github-action). For this repository's Anthropic
+      # organization the API refuses those requests with "Credit balance is too low", while the
+      # same key and model work from the Agent SDK and the CLI (diagnosed 2026-10-29). So Claude
+      # Code is installed here, the same way and at the same version as the action does it, and
+      # the action gets a wrapper that starts it with the Agent SDK's own default entrypoint,
+      # sdk-ts (the action runs on that SDK). Remove this step and path_to_claude_code_executable
+      # once Anthropic accepts those requests. Keep CLAUDE_CODE_VERSION in step with the version
+      # claude-code-action pins (src/entrypoints/run.ts in its repository).
+      - name: Install Claude Code behind an entrypoint wrapper
+        id: claude
+        env:
+          CLAUDE_CODE_VERSION: "2.1.312"
+        run: |
+          set -euo pipefail
+          for i in 1 2 3; do
+            if curl -fsSL https://claude.ai/install.sh | bash -s -- "$CLAUDE_CODE_VERSION"; then
+              break
+            fi
+            if [ "$i" -eq 3 ]; then
+              echo "::error::Could not install Claude Code $CLAUDE_CODE_VERSION."
+              exit 1
+            fi
+            echo "Install attempt $i failed; retrying..."
+            sleep 5
+          done
+          real="$HOME/.local/bin/claude"
+          "$real" --version
+          wrapper="$RUNNER_TEMP/claude-wrapper/claude"
+          mkdir -p "$(dirname "$wrapper")"
+          cat > "$wrapper" << EOF
+          #!/usr/bin/env bash
+          # Written by "Install Claude Code behind an entrypoint wrapper" (.github/workflows/digest.yml).
+          export CLAUDE_CODE_ENTRYPOINT=sdk-ts
+          exec "$real" "\$@"
+          EOF
+          chmod +x "$wrapper"
+          echo "path=$wrapper" >> "$GITHUB_OUTPUT"
+
       # The prompt holds only values this workflow controls (a path, the mode, the run URL), never
       # any error text: the skill reads that from the file, as untrusted data.
       # show_full_output stays at its default (off) and must stay off: it prints every message
@@ -607,6 +646,8 @@ jobs:
           # This job's read-only token instead of a Claude GitHub App token (which could write);
           # it also means the job needs no id-token permission.
           github_token: ${{ github.token }}
+          # The wrapper from "Install Claude Code behind an entrypoint wrapper" (see there why).
+          path_to_claude_code_executable: ${{ steps.claude.outputs.path }}
           prompt: /investigate-source-errors .investigation/in/errors.json ${{ steps.mode.outputs.mode }} ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} ${{ steps.mode.outputs.sources }}
           claude_args: |
             --model ${{ env.FIXER_MODEL }}

@@ -272,6 +272,11 @@ with `-f investigate=true`. The flow:
    - First, "Check the investigator key" makes one agent-sized request with that key and model. A key that
      can't be used (invalid, no credit, no model access) stops the job there with the API's error.
      When the agent itself fails, "Why the agent stopped" prints its final error.
+   - Claude Code is installed by the job (pinned `CLAUDE_CODE_VERSION`, kept in step with the action's
+     own pin) and started through a wrapper that sets the Agent SDK's entrypoint (`sdk-ts`). The
+     reason: for this Anthropic organization, the API refuses requests marked as coming from the
+     GitHub Action with "Credit balance is too low", while the same key works from the SDK and CLI.
+     Drop the wrapper step once Anthropic accepts those requests.
 3. **`publish-issues`** and **`publish-pr`** run `scripts/publish_investigation.py`. It validates
    every request and then does the writes:
    - It enforces the title and body templates, keeps one open item per source, and accepts only
