@@ -1,7 +1,9 @@
 """Test-wide guards: no .env loading, no real Anthropic client, no real SMTP, ever."""
 import pytest
 
-_SEND_ENV = ("SMTP_SERVER", "SMTP_PORT", "EMAIL_USERNAME", "EMAIL_PASSWORD", "EMAIL_RECIPIENTS")
+_SEND_ENV = ("SMTP_SERVER", "SMTP_PORT", "EMAIL_USERNAME", "EMAIL_PASSWORD", "EMAIL_RECIPIENTS",
+             "ADMIN_EMAIL", "DIGEST_SUBSCRIBERS", "DIGEST_DEADLINE_S",
+             "FIREBASE_SERVICE_ACCOUNT", "FIREBASE_PROJECT_ID", "GOOGLE_APPLICATION_CREDENTIALS")
 
 
 @pytest.fixture(autouse=True)
@@ -42,10 +44,12 @@ def _no_real_smtp(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _instant_retries(monkeypatch):
-    """The rss fetcher's retry backoff never really sleeps in tests."""
+    """The rss fetcher's retry backoff and the CLI's pause between emails never really sleep in tests."""
+    import digest.cli as cli
     from digest.sources import rss
 
     monkeypatch.setattr(rss, "_sleep", lambda s: None)
+    monkeypatch.setattr(cli, "throttle_sleep", lambda s: None)
 
 
 @pytest.fixture(autouse=True)

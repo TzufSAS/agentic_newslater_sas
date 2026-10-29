@@ -52,16 +52,30 @@ def request_items(kwargs: dict) -> list[dict]:
     return json.loads(m.group(1))
 
 
-def scored(score_fn: Callable[[dict], int], topic: str = "AI agents", **kw) -> Callable[[dict], Resp]:
-    """Responder that answers every item of the request; score from ``score_fn(item_payload)``."""
+def request_topics(kwargs: dict) -> dict:
+    """The taxonomy sent in a shared-scoring request (decoded from the <topics> block)."""
+    user = kwargs["messages"][0]["content"]
+    m = re.search(r"<topics>\n(.*?)\n</topics>", user, re.S)
+    assert m, "no <topics> block"
+    return json.loads(m.group(1))
+
+
+def topic_scored(
+    score_fn: Callable[[dict], dict[str, int]],
+    group: str | Callable[[dict], str] = "ai-agents",
+    **kw,
+) -> Callable[[dict], Resp]:
+    """Responder for the shared "describe & score" call: answers every item of the request with
+    sub-topic scores from ``score_fn(item_payload)`` ({sub-topic id: 1..3}, {} for none) and
+    ``group`` (an id, or a callable(item_payload) -> id)."""
 
     def respond(kwargs: dict) -> Resp:
         results = [
             {
                 "id": it["id"],
-                "topic": topic,
                 "description": f"About {it['title']}.",
-                "score": score_fn(it),
+                "scores": [{"topic": t, "score": s} for t, s in score_fn(it).items()],
+                "group": group(it) if callable(group) else group,
                 "reason": f"Why {it['title']}",
             }
             for it in request_items(kwargs)

@@ -1,7 +1,6 @@
 import pytest
 
-from digest.cli import main
-from digest.registry import load_profile_id, load_registry
+from digest.registry import load_registry
 
 
 def _write(tmp_path, text):
@@ -52,69 +51,6 @@ def test_bad_yaml_and_shape(tmp_path):
         load_registry(_write(tmp_path, "sources:\n  - {id: BAD ID, name: x, type: rss}"))
 
 
-def test_load_profile_id(tmp_path):
-    p = tmp_path / "profile.yaml"
-    p.write_text("id: tzuf\nname: Tzuf\n")
-    assert load_profile_id(p) == "tzuf"
-
-
-def test_repo_profile_has_id():
-    from pathlib import Path
-
-    assert load_profile_id(Path(__file__).parent.parent / "profile.yaml") == "tzuf"
-
-
-@pytest.mark.parametrize("text", ["name: x\n", "id: ''\n", "id: Has Spaces\n", "- a\n", "id: [x\n"])
-def test_load_profile_id_rejects_bad(tmp_path, text):
-    p = tmp_path / "profile.yaml"
-    p.write_text(text)
-    with pytest.raises(ValueError):
-        load_profile_id(p)
-    with pytest.raises(ValueError, match="Cannot read"):
-        load_profile_id(tmp_path / "missing.yaml")
-
-
-def test_cli_bad_profile_exits_2(tmp_path, capsys):
-    p = tmp_path / "profile.yaml"
-    p.write_text("name: no id\n")
-    assert main(["run", "--dry-run", "--profile", str(p), "--db", str(tmp_path / "x.db")]) == 2
-    assert "'id'" in capsys.readouterr().err
-
-
-# ---------------------------------------------------------------- full profile (milestone 3)
-
-from digest.registry import load_profile  # noqa: E402
-
-
-def test_repo_profile_loads_with_topics():
-    from pathlib import Path
-
-    p = load_profile(Path(__file__).parent.parent / "profile.yaml")
-    assert p.id == "tzuf"
-    assert p.topics[0] == "AI agents" and p.topics[-1] == "Other"
-    assert "AI Agents" in p.interests
-
-
-def test_profile_topics_normalised(tmp_path):
-    p = tmp_path / "profile.yaml"
-    p.write_text("id: x\ninterests: stuff\ntopics: [other, ' A  b ', C]\n")
-    assert load_profile(p).topics == ["A b", "C", "Other"]
-
-
-@pytest.mark.parametrize("text", [
-    "id: x\ninterests: stuff\n",  # no topics
-    "id: x\ninterests: '  '\ntopics: [A]\n",  # blank interests
-    "id: x\ninterests: s\ntopics: [A, a]\n",  # duplicate
-    "id: x\ninterests: s\ntopics: [Other]\n",  # nothing but Other
-    "id: x\ninterests: s\ntopics: [A, '']\n",
-])
-def test_profile_rejects_bad(tmp_path, text):
-    p = tmp_path / "profile.yaml"
-    p.write_text(text)
-    with pytest.raises(ValueError):
-        load_profile(p)
-
-
 def _args(**kw):
     import argparse
 
@@ -123,13 +59,14 @@ def _args(**kw):
 
 def test_cli_enrich_options(monkeypatch, capsys):
     import digest.cli as cli
-    from digest.registry import Profile
+    from digest.topics import load_taxonomy
 
-    prof = Profile(id="x", interests="s", topics=["A"])
+    prof = load_taxonomy()  # the real topics.yaml
     assert cli._enrich_options(_args(no_enrich=True), prof) is None
 
     # no key: clear warning, client None, run continues
     o = cli._enrich_options(_args(), prof)
+    assert o.taxonomy is prof
     assert o.client is None and o.unavailable_reason == "ANTHROPIC_API_KEY is not set"
     assert "ANTHROPIC_API_KEY is not set" in capsys.readouterr().err
 

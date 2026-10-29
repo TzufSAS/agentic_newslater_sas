@@ -16,3 +16,9 @@ out/
 # Digest pipeline state and logs
 data/
 logs/
+
+# Subscription site (web/): npm packages, Firebase CLI and emulator debug logs
+web/node_modules/
+firebase-debug.log*
+firestore-debug.log*
+web/.firebase/

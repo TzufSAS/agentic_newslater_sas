@@ -1,0 +1,33 @@
+{% extends "_layout.html.j2" %}
+{% from "_parts.html.j2" import heading_row, item_rows %}
+{% block preheader %}{{ preheader }}{% endblock %}
+{% block header_extra %}
+{% if intro %}
+<div style="font-size:15px;line-height:22px;color:#4b5563;padding-top:8px;">{{ intro }}</div>
+{% endif %}
+{% endblock %}
+{% block body %}
+{% if not sections %}
+<tr>
+<td style="padding:32px 24px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+<div style="font-size:18px;line-height:26px;font-weight:600;color:#111827;">{{ empty }}</div>
+{% if next_line or admin_email %}
+<div style="font-size:15px;line-height:22px;color:#4b5563;padding-top:6px;">
+{% if next_line %}{{ next_line }}{% endif %}
+{% if admin_email %}Want more? Write to <a href="mailto:{{ admin_email }}" style="color:#1d4ed8;text-decoration:underline;">{{ admin_email }}</a> to add topics.{% endif %}
+
+</div>
+{% endif %}
+</td>
+</tr>
+{% endif %}
+{% for s in sections %}
+{{ heading_row(s.title, s.accent, s.accent) }}
+{{ item_rows(s.items) }}
+{% endfor %}
+{% endblock %}
+{% block footer %}
+{{ footer }}{% if attribution %}<br>
+{{ attribution }}{% endif %}
+
+{% endblock %}

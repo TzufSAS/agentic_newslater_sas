@@ -1,4 +1,4 @@
-"""SmtpSender against a fake smtplib.SMTP: no network, ever."""
+"""SmtpSender (one-shot and session) against a fake smtplib.SMTP: no network, ever."""
 import base64
 import email
 import logging
@@ -7,7 +7,7 @@ from email import policy
 
 import pytest
 
-from digest.send import SendConfigError, SendError, SmtpSender, recipients_from_env
+from digest.send import SendConfigError, SendError, SmtpSender, admin_email_from_env
 
 PASSWORD = "s3cret-Pa55word!"
 USER = "digest@example.com"
@@ -15,11 +15,15 @@ SUBJECT = "SAS digest · Mon 2 Mar · 3 new · ⚠ 1 source issue"
 
 
 class FakeSMTP:
+    """A scripted smtplib.SMTP. `fail_at` names a step that raises `error`; `noop_error` makes
+    the NOOP liveness check raise; `noop_reply` is what it returns otherwise."""
+
     instances: list["FakeSMTP"] = []
 
     def __init__(self, host, port, timeout=None, fail_at=None, error=None, refused=None):
         self.calls = [("connect", host, port, timeout)]
         self.fail_at, self.error, self.refused = fail_at, error, refused or {}
+        self.noop_error, self.noop_reply = None, (250, b"OK")
         self.sent = None
         FakeSMTP.instances.append(self)
 
@@ -28,11 +32,8 @@ class FakeSMTP:
         if self.fail_at == name:
             raise self.error
 
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        self.calls.append(("quit",))
+    def names(self):
+        return [c[0] for c in self.calls]
 
     def ehlo(self):
         self._step("ehlo")
@@ -44,10 +45,22 @@ class FakeSMTP:
     def login(self, user, password):
         self._step("login", user, password)
 
+    def noop(self):
+        self.calls.append(("noop",))
+        if self.noop_error is not None:
+            raise self.noop_error
+        return self.noop_reply
+
     def send_message(self, msg, from_addr=None, to_addrs=None):
         self._step("send_message", from_addr, tuple(to_addrs))
         self.sent = msg
         return self.refused
+
+    def quit(self):
+        self._step("quit")
+
+    def close(self):
+        self.calls.append(("close",))
 
 
 def factory(**kw):
@@ -120,6 +133,7 @@ def test_partial_refusal_is_success_and_logged(caplog):
         mid = sender(refused={"b@example.org": (550, b"no")}).send(SUBJECT, "h", "t", ["a@example.com", "b@example.org"])
     assert mid
     assert "refused 1 of 2" in caplog.text
+    assert "example.org" not in caplog.text and "a@example.com" not in caplog.text  # counts only
 
 
 def test_invalid_recipient_rejected_before_connecting():
@@ -136,7 +150,6 @@ ENV = {
     "SMTP_PORT": "587",
     "EMAIL_USERNAME": USER,
     "EMAIL_PASSWORD": PASSWORD,
-    "EMAIL_RECIPIENTS": "a@example.com",
 }
 
 
@@ -161,22 +174,295 @@ def test_from_env_bad_port_does_not_echo_value(port):
     assert port not in str(ei.value)
 
 
-def test_recipients_from_env():
-    assert recipients_from_env({"EMAIL_RECIPIENTS": " a@example.com, b@example.org ,,A@example.com"}) == [
-        "a@example.com", "b@example.org"]
-    with pytest.raises(SendConfigError, match="^EMAIL_RECIPIENTS is not set"):
-        recipients_from_env({})
-    with pytest.raises(SendConfigError, match="EMAIL_RECIPIENTS has no addresses"):
-        recipients_from_env({"EMAIL_RECIPIENTS": " , "})
-    bad = "a@example.com\nBcc: evil@example.com"
-    with pytest.raises(SendConfigError, match="invalid email address") as ei:
-        recipients_from_env({"EMAIL_RECIPIENTS": bad})
-    assert "evil" not in str(ei.value)
-
-
 def test_default_factory_is_resolved_at_send_time():
     # conftest replaces smtplib.SMTP with a guard; SmtpSender must pick that up, proving
     # a test can never reach a real server through the default factory.
     s = SmtpSender.from_env(ENV)
     with pytest.raises(SendError, match="AssertionError: tests must not open a real SMTP"):
         s.send(SUBJECT, "h", "t", ["a@example.com"])
+
+
+# -- headers ---------------------------------------------------------------------
+
+
+def test_auto_headers_on_every_message():
+    s = sender()
+    msg = s.build_message(SUBJECT, "<p>h</p>", "h", ["a@example.com"])
+    assert msg["Auto-Submitted"] == "auto-generated"
+    assert msg["X-Auto-Response-Suppress"] == "All"
+    s.send(SUBJECT, "<p>h</p>", "h", ["a@example.com"])
+    wire = email.message_from_bytes(FakeSMTP.instances[0].sent.as_bytes(), policy=policy.default)
+    assert wire["Auto-Submitted"] == "auto-generated" and wire["X-Auto-Response-Suppress"] == "All"
+
+
+# -- ADMIN_EMAIL -----------------------------------------------------------------
+
+
+def test_admin_email_from_env():
+    assert admin_email_from_env({"ADMIN_EMAIL": "  admin@example.com "}) == "admin@example.com"
+
+
+@pytest.mark.parametrize("env", [{}, {"ADMIN_EMAIL": "   "}, {"ADMIN_EMAIL": ""}])
+def test_admin_email_missing(env):
+    with pytest.raises(SendConfigError) as ei:
+        admin_email_from_env(env)
+    assert str(ei.value) == "ADMIN_EMAIL is not set (environment or .env)"
+
+
+@pytest.mark.parametrize("bad", ["not-an-address", "a@b", "a@example.com, b@example.org",
+                                 "a@example.com\nBcc: evil@example.com", "<a@example.com>"])
+def test_admin_email_invalid_does_not_echo_value(bad):
+    with pytest.raises(SendConfigError) as ei:
+        admin_email_from_env({"ADMIN_EMAIL": bad})
+    assert str(ei.value) == "ADMIN_EMAIL contains an invalid email address"
+    assert "example" not in str(ei.value) and "evil" not in str(ei.value)
+
+
+def test_admin_email_reads_the_real_environment_by_default(monkeypatch):
+    monkeypatch.setenv("ADMIN_EMAIL", "admin@example.com")
+    assert admin_email_from_env() == "admin@example.com"
+    monkeypatch.delenv("ADMIN_EMAIL")
+    with pytest.raises(SendConfigError, match="^ADMIN_EMAIL is not set"):
+        admin_email_from_env()
+
+
+# -- sessions --------------------------------------------------------------------
+
+TO = ["a@example.com"]
+
+
+def test_session_reuses_one_connection_for_three_messages():
+    s = sender()
+    with s.session() as sess:
+        assert FakeSMTP.instances == []  # lazy: nothing opened before the first message
+        ids = [sess.send(f"{SUBJECT} {i}", f"<p>{i}</p>", str(i), [f"u{i}@example.com"]) for i in range(3)]
+    assert len(FakeSMTP.instances) == 1
+    smtp = FakeSMTP.instances[0]
+    assert smtp.names() == ["connect", "ehlo", "starttls", "ehlo", "login",
+                            "send_message", "noop", "send_message", "noop", "send_message", "quit"]
+    assert smtp.names().count("login") == 1
+    assert [c[2] for c in smtp.calls if c[0] == "send_message"] == [
+        ("u0@example.com",), ("u1@example.com",), ("u2@example.com",)]
+    assert len(set(ids)) == 3 and all(i.startswith("<") for i in ids)
+
+
+def test_session_without_messages_never_connects():
+    s = sender()
+    with s.session():
+        pass
+    assert FakeSMTP.instances == []
+
+
+def test_session_message_ids_match_the_wire_message():
+    with sender().session() as sess:
+        mid = sess.send(SUBJECT, "<p>h</p>", "h", TO)
+    assert mid == FakeSMTP.instances[0].sent["Message-ID"]
+
+
+def test_session_reconnects_when_noop_says_disconnected():
+    s = sender()
+    with s.session() as sess:
+        sess.send(SUBJECT, "h", "t", ["a@example.com"])
+        FakeSMTP.instances[0].noop_error = smtplib.SMTPServerDisconnected("please run connect() first")
+        mid = sess.send(SUBJECT, "h", "t", ["b@example.org"])
+        sess.send(SUBJECT, "h", "t", ["c@example.com"])
+    first, second = FakeSMTP.instances
+    assert len(FakeSMTP.instances) == 2
+    assert first.names() == ["connect", "ehlo", "starttls", "ehlo", "login", "send_message", "noop", "close"]
+    assert second.names() == ["connect", "ehlo", "starttls", "ehlo", "login",
+                              "send_message", "noop", "send_message", "quit"]
+    assert second.calls[4] == ("login", USER, PASSWORD)
+    assert [c[2] for c in second.calls if c[0] == "send_message"][0] == ("b@example.org",)
+    assert mid  # the message went out, once, on the new connection
+
+
+def test_session_reconnects_when_noop_reports_a_closing_server():
+    s = sender()
+    with s.session() as sess:
+        sess.send(SUBJECT, "h", "t", TO)
+        FakeSMTP.instances[0].noop_reply = (421, b"4.4.2 closing")
+        sess.send(SUBJECT, "h", "t", TO)
+    assert len(FakeSMTP.instances) == 2
+    assert FakeSMTP.instances[0].names().count("send_message") == 1
+    assert FakeSMTP.instances[1].names().count("send_message") == 1
+
+
+def test_session_reconnect_is_tried_once_per_message_and_lazily_again_later():
+    attempts = []
+    good = factory()
+
+    def make(host, port, timeout=None):
+        attempts.append(1)
+        if len(attempts) == 2:  # the reconnect of message 2 fails
+            raise OSError(f"connect to {host} failed")
+        return good(host, port, timeout)
+
+    s = SmtpSender("smtp.office365.com", 587, USER, PASSWORD, smtp_factory=make)
+    with s.session() as sess:
+        sess.send(SUBJECT, "h", "t", TO)
+        FakeSMTP.instances[0].noop_error = smtplib.SMTPServerDisconnected("gone")
+        with pytest.raises(SendError, match="OSError: connect to smtp.office365.com failed"):
+            sess.send(SUBJECT, "h", "t", TO)
+        assert len(attempts) == 2  # one reconnect attempt, no retry loop
+        sess.send(SUBJECT, "h", "t", TO)  # the next message connects again
+    assert len(attempts) == 3
+    assert FakeSMTP.instances[0].names().count("send_message") == 1
+    assert FakeSMTP.instances[1].names().count("send_message") == 1
+
+
+@pytest.mark.parametrize("error", [
+    smtplib.SMTPServerDisconnected("Connection unexpectedly closed"),
+    smtplib.SMTPDataError(554, b"transaction failed"),
+    TimeoutError("timed out"),
+])
+def test_session_never_resends_after_send_message_failed(error):
+    s = sender()
+    with s.session() as sess:
+        sess.send(SUBJECT, "h", "t", ["a@example.com"])
+        first = FakeSMTP.instances[0]
+        first.fail_at, first.error = "send_message", error
+        with pytest.raises(SendError, match=type(error).__name__):
+            sess.send(SUBJECT, "h", "t", ["b@example.org"])
+        # the failed message was attempted exactly once, and nothing was opened to retry it
+        assert first.names().count("send_message") == 2
+        assert len(FakeSMTP.instances) == 1
+        assert first.names()[-1] == "close"  # dropped, not quit
+        # the next message reconnects (login again) and goes out normally
+        sess.send(SUBJECT, "h", "t", ["c@example.com"])
+    assert len(FakeSMTP.instances) == 2
+    second = FakeSMTP.instances[1]
+    assert second.names() == ["connect", "ehlo", "starttls", "ehlo", "login", "send_message", "quit"]
+    assert second.calls[5][2] == ("c@example.com",)
+    assert first.names().count("send_message") == 2
+
+
+def test_session_login_failure_is_a_send_error_and_the_next_message_retries():
+    attempts = []
+    good = factory()
+
+    def make(host, port, timeout=None):
+        attempts.append(1)
+        smtp = good(host, port, timeout)
+        if len(attempts) == 1:
+            smtp.fail_at, smtp.error = "login", smtplib.SMTPAuthenticationError(535, b"bad login")
+        return smtp
+
+    s = SmtpSender("smtp.office365.com", 587, USER, PASSWORD, smtp_factory=make)
+    with s.session() as sess:
+        with pytest.raises(SendError, match="SMTPAuthenticationError"):
+            sess.send(SUBJECT, "h", "t", TO)
+        assert FakeSMTP.instances[0].names()[-1] == "close"  # half-open connection released
+        sess.send(SUBJECT, "h", "t", TO)
+    assert len(attempts) == 2
+
+
+def test_session_rejects_bad_recipients_before_connecting_and_stays_usable():
+    s = sender()
+    with s.session() as sess:
+        with pytest.raises(SendError):
+            sess.send(SUBJECT, "h", "t", ["not an address"])
+        with pytest.raises(SendError):
+            sess.send(SUBJECT, "h", "t", [])
+        assert FakeSMTP.instances == []
+        sess.send(SUBJECT, "h", "t", TO)
+    assert len(FakeSMTP.instances) == 1
+
+
+def test_session_send_after_exit_is_refused():
+    s = sender()
+    with s.session() as sess:
+        sess.send(SUBJECT, "h", "t", TO)
+    with pytest.raises(SendError, match="closed"):
+        sess.send(SUBJECT, "h", "t", TO)
+    assert len(FakeSMTP.instances) == 1
+
+
+def test_session_quit_error_is_logged_not_raised(caplog):
+    s = sender(fail_at="quit", error=smtplib.SMTPResponseException(451, b"quit " + PASSWORD.encode()))
+    with caplog.at_level(logging.WARNING):
+        with s.session() as sess:
+            mid = sess.send(SUBJECT, "h", "t", TO)
+    assert mid
+    assert "SMTP quit failed" in caplog.text and PASSWORD not in caplog.text
+    assert FakeSMTP.instances[0].names()[-2:] == ["quit", "close"]
+
+
+def test_session_quit_error_does_not_mask_the_callers_exception():
+    s = sender(fail_at="quit", error=smtplib.SMTPServerDisconnected("gone"))
+    with pytest.raises(KeyError, match="boom"):
+        with s.session() as sess:
+            sess.send(SUBJECT, "h", "t", TO)
+            raise KeyError("boom")
+
+
+def test_session_partial_refusal_is_success_and_logs_counts_only(caplog):
+    s = sender(refused={"b@example.org": (550, b"no such user b@example.org")})
+    with caplog.at_level(logging.INFO):
+        with s.session() as sess:
+            mid = sess.send(SUBJECT, "h", "t", ["a@example.com", "b@example.org"])
+    assert mid and "refused 1 of 2" in caplog.text
+    assert "example.org" not in caplog.text and "example.com" not in caplog.text
+
+
+def test_one_shot_quit_error_after_a_good_send_is_not_a_failure():
+    s = sender(fail_at="quit", error=smtplib.SMTPServerDisconnected("gone"))
+    assert s.send(SUBJECT, "h", "t", TO)  # the message was delivered; no SendError
+
+
+def test_one_shot_opens_a_connection_per_call():
+    s = sender()
+    s.send(SUBJECT, "h", "t", TO)
+    first = FakeSMTP.instances[0]
+    s.send(SUBJECT, "h", "t", TO)
+    assert len(FakeSMTP.instances) == 2 and "noop" not in first.names()
+
+
+# -- recipient scrubbing ---------------------------------------------------------
+
+SCRUB_TO = ["Alice.Smith@Example.com", "bob@example.org"]
+
+
+def _scrub_errors():
+    refused = smtplib.SMTPRecipientsRefused({
+        "Alice.Smith@Example.com": (550, b"5.1.1 <alice.smith@example.com>: user unknown"),
+        "bob@example.org": (550, b"5.1.1 mailbox BOB@EXAMPLE.ORG unavailable"),
+    })
+    generic = RuntimeError(f"relay denied for {SCRUB_TO[0]} and <{SCRUB_TO[1]}> using {PASSWORD}")
+    return {"refused": refused, "generic": generic}
+
+
+@pytest.mark.parametrize("kind", ["refused", "generic"])
+@pytest.mark.parametrize("mode", ["session", "one-shot"])
+@pytest.mark.parametrize("step", ["send_message", "login"])
+def test_send_error_hides_recipients_and_password(kind, mode, step):
+    s = sender(fail_at=step, error=_scrub_errors()[kind])
+    with pytest.raises(SendError) as ei:
+        if mode == "session":
+            with s.session() as sess:
+                sess.send(SUBJECT, "h", "t", SCRUB_TO)
+        else:
+            s.send(SUBJECT, "h", "t", SCRUB_TO)
+    text = str(ei.value)
+    low = text.lower()
+    assert "alice" not in low and "bob" not in low and "example.com" not in low and "example.org" not in low
+    assert PASSWORD not in text
+    assert "<recipient>" in text and "<<recipient>>" not in text
+    assert ei.value.__cause__ is None and ei.value.__suppress_context__
+
+
+def test_send_error_hides_recipients_when_connecting_fails():
+    def make(host, port, timeout=None):
+        raise OSError(f"cannot reach {host} for bob@example.org")
+
+    s = SmtpSender("smtp.office365.com", 587, USER, PASSWORD, smtp_factory=make)
+    with pytest.raises(SendError) as ei:
+        s.send(SUBJECT, "h", "t", ["Bob@Example.org"])
+    assert "bob@example.org" not in str(ei.value).lower() and "<recipient>" in str(ei.value)
+    assert "smtp.office365.com" in str(ei.value)  # only addresses are scrubbed, not the host
+
+
+def test_send_error_keeps_the_rest_of_the_text():
+    s = sender(fail_at="send_message", error=smtplib.SMTPDataError(554, b"rejected by policy for a@example.com"))
+    with pytest.raises(SendError) as ei:
+        s.send(SUBJECT, "h", "t", ["a@example.com"])
+    assert str(ei.value).startswith("SMTPDataError: (554, b'rejected by policy for <recipient>')")

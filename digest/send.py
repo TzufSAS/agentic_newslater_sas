@@ -1,13 +1,26 @@
-"""Sending the digest by email.
+"""Sending the digest emails.
 
 ``Sender`` is the seam: the pipeline only calls ``send(...)`` and gets a message id back, so
 Microsoft Graph (or anything else) can replace SMTP later. ``SmtpSender`` talks to Office365
 SMTP (STARTTLS + login). Configuration comes only from the environment:
 
-    SMTP_SERVER, SMTP_PORT, EMAIL_USERNAME, EMAIL_PASSWORD, EMAIL_RECIPIENTS (comma-separated)
+    SMTP_SERVER, SMTP_PORT, EMAIL_USERNAME, EMAIL_PASSWORD
+    ADMIN_EMAIL        the maintainer: receives the admin/health email, and is the address
+                       subscribers are told to write to (see ``admin_email_from_env``)
 
-Error messages name missing or invalid variables, never their values, and the password is
-scrubbed from every error raised by ``send``.
+Subscriber addresses are not configuration: they come from the subscriber source.
+
+``SmtpSender.send`` is a one-shot (connect, login, send one message, quit). For many messages
+(one per subscriber) use ``with sender.session() as s: s.send(...)``: it logs in once, on the
+first message, and reuses that connection. A connection that dropped is re-established (and
+logged in again) only *before* a message is started; once ``send_message`` has been called, any
+failure is raised as ``SendError`` and the connection is dropped, so a message is never
+sent twice. Every message carries ``Auto-Submitted: auto-generated`` and
+``X-Auto-Response-Suppress: All`` so out-of-office replies are not triggered.
+
+Error messages name missing or invalid variables, never their values. Every ``SendError`` raised
+by ``send`` is scrubbed of the password and of the addresses the message was going to
+(``<recipient>``), so a subscriber's address cannot reach a log through an SMTP error text.
 """
 from __future__ import annotations
 
@@ -17,7 +30,8 @@ import os
 import re
 import smtplib
 import ssl
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from email.message import EmailMessage
 from email.utils import format_datetime, make_msgid
@@ -27,7 +41,7 @@ logger = logging.getLogger(__name__)
 
 SMTP_TIMEOUT_S = 60
 SMTP_ENV_VARS = ("SMTP_SERVER", "SMTP_PORT", "EMAIL_USERNAME", "EMAIL_PASSWORD")
-RECIPIENTS_ENV_VAR = "EMAIL_RECIPIENTS"
+ADMIN_ENV_VAR = "ADMIN_EMAIL"
 
 # A deliberately strict address check: one @, no whitespace, no header/structure characters.
 _ADDRESS = re.compile(r"^[^@\s,;<>\"'()\[\]\\]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,}$")
@@ -47,6 +61,13 @@ class Sender(Protocol):
         ...
 
 
+class SenderSession(Protocol):
+    """What ``SmtpSender.session()`` yields: the same ``send`` as ``Sender``, over one connection."""
+
+    def send(self, subject: str, html: str, text: str, recipients: Sequence[str]) -> str:
+        ...
+
+
 def _require(env: Mapping[str, str], name: str) -> str:
     value = (env.get(name) or "").strip()
     if not value:
@@ -60,18 +81,10 @@ def _check_address(addr: str, name: str) -> str:
     return addr
 
 
-def recipients_from_env(env: Mapping[str, str] | None = None) -> list[str]:
-    """EMAIL_RECIPIENTS split on commas, stripped, de-duplicated (order kept)."""
+def admin_email_from_env(env: Mapping[str, str] | None = None) -> str:
+    """ADMIN_EMAIL, validated. The error names the variable, never its value."""
     env = os.environ if env is None else env
-    raw = _require(env, RECIPIENTS_ENV_VAR)
-    out: list[str] = []
-    for part in raw.split(","):
-        addr = part.strip()
-        if addr and addr.lower() not in {a.lower() for a in out}:
-            out.append(_check_address(addr, RECIPIENTS_ENV_VAR))
-    if not out:
-        raise SendConfigError(f"{RECIPIENTS_ENV_VAR} has no addresses")
-    return out
+    return _check_address(_require(env, ADMIN_ENV_VAR), ADMIN_ENV_VAR)
 
 
 def _one_line(s: str) -> str:
@@ -79,7 +92,7 @@ def _one_line(s: str) -> str:
 
 
 class SmtpSender:
-    """Office365-style SMTP: connect, STARTTLS, login, send one multipart/alternative message."""
+    """Office365-style SMTP: connect, STARTTLS, login, send multipart/alternative messages."""
 
     def __init__(
         self,
@@ -117,19 +130,25 @@ class SmtpSender:
 
     # -- helpers ---------------------------------------------------------
 
-    def _scrub(self, text: str) -> str:
-        """Remove the password (and the base64 forms AUTH PLAIN/LOGIN would use) from text."""
+    def _scrub(self, text: str, recipients: Sequence[str] = ()) -> str:
+        """Remove the password (and the base64 forms AUTH PLAIN/LOGIN would use) and the given
+        recipient addresses (case-insensitive, as ``<recipient>``) from text."""
         pw = self._password
-        if not pw:
-            return text
-        secrets = {
-            pw,
-            base64.b64encode(pw.encode()).decode(),
-            base64.b64encode(f"\0{self.username}\0{pw}".encode()).decode(),
-        }
-        for s in sorted(secrets, key=len, reverse=True):
-            text = text.replace(s, "***")
+        if pw:
+            secrets = {
+                pw,
+                base64.b64encode(pw.encode()).decode(),
+                base64.b64encode(f"\0{self.username}\0{pw}".encode()).decode(),
+            }
+            for sec in sorted(secrets, key=len, reverse=True):
+                text = text.replace(sec, "***")
+        for addr in sorted({r for r in recipients if r}, key=len, reverse=True):
+            text = re.sub(f"<{re.escape(addr)}>", "<recipient>", text, flags=re.IGNORECASE)
+            text = re.sub(re.escape(addr), "<recipient>", text, flags=re.IGNORECASE)
         return text
+
+    def _error(self, e: BaseException, recipients: Sequence[str]) -> SendError:
+        return SendError(self._scrub(f"{type(e).__name__}: {e}", recipients))
 
     def build_message(self, subject: str, html: str, text: str, recipients: Sequence[str]) -> EmailMessage:
         if not recipients:
@@ -144,28 +163,131 @@ class SmtpSender:
         msg["To"] = ", ".join(recipients)
         msg["Date"] = format_datetime(datetime.now(UTC))
         msg["Message-ID"] = make_msgid(domain=domain)
+        msg["Auto-Submitted"] = "auto-generated"
+        msg["X-Auto-Response-Suppress"] = "All"
         msg.set_content(text, subtype="plain", charset="utf-8")
         msg.add_alternative(html, subtype="html", charset="utf-8")
         return msg
 
+    def _connect(self):
+        """Open a connection: connect, EHLO, STARTTLS, EHLO, login. Closed again if any step fails."""
+        factory = self._smtp_factory or smtplib.SMTP
+        smtp = factory(self.server, self.port, timeout=self.timeout)
+        try:
+            smtp.ehlo()
+            smtp.starttls(context=ssl.create_default_context())
+            smtp.ehlo()
+            smtp.login(self.username, self._password)
+        except BaseException:
+            _close_quietly(smtp)
+            raise
+        return smtp
+
     # -- Sender ------------------------------------------------------------
 
-    def send(self, subject: str, html: str, text: str, recipients: Sequence[str]) -> str:
-        msg = self.build_message(subject, html, text, recipients)
-        factory = self._smtp_factory or smtplib.SMTP
+    @contextmanager
+    def session(self) -> Iterator[SmtpSession]:
+        """One lazily opened, logged-in connection for many ``send`` calls; quit on exit."""
+        sess = SmtpSession(self)
         try:
-            with factory(self.server, self.port, timeout=self.timeout) as smtp:
-                smtp.ehlo()
-                smtp.starttls(context=ssl.create_default_context())
-                smtp.ehlo()
-                smtp.login(self.username, self._password)
-                refused = smtp.send_message(msg, from_addr=self.username, to_addrs=list(recipients))
+            yield sess
+        finally:
+            sess.close()
+
+    def send(self, subject: str, html: str, text: str, recipients: Sequence[str]) -> str:
+        """One-shot: a session of one message."""
+        with self.session() as sess:
+            return sess.send(subject, html, text, recipients)
+
+
+def _close_quietly(smtp) -> None:
+    """Drop a connection without talking to the server (it may be broken); never raises."""
+    try:
+        smtp.close()
+    except Exception as e:  # noqa: BLE001
+        logger.debug("closing the SMTP connection failed (%s)", type(e).__name__)
+
+
+class SmtpSession:
+    """Reuses one SMTP connection for many messages. Made by ``SmtpSender.session()``.
+
+    The connection is opened on the first ``send``. Before each later message it is checked with
+    NOOP; if that fails the connection is dropped and re-opened once, before the message starts.
+    Once ``send_message`` has been called, any exception is raised as ``SendError`` and the
+    connection is dropped (the next ``send`` reconnects); the message is never sent again here.
+    """
+
+    def __init__(self, sender: SmtpSender):
+        self._sender = sender
+        self._smtp = None
+        self._closed = False
+
+    def __repr__(self) -> str:
+        return f"SmtpSession({self._sender!r}, connected={self._smtp is not None})"
+
+    def send(self, subject: str, html: str, text: str, recipients: Sequence[str]) -> str:
+        if self._closed:
+            raise SendError("SMTP session is closed")
+        sender = self._sender
+        recipients = list(recipients)
+        msg = sender.build_message(subject, html, text, recipients)
+        try:
+            smtp = self._ready()
         except Exception as e:  # noqa: BLE001
-            # `from None`: the original exception (and its traceback) is not chained, so
-            # nothing unscrubbed reaches a log.
-            raise SendError(self._scrub(f"{type(e).__name__}: {e}")) from None
+            # `from None`: nothing unscrubbed is chained, so nothing unscrubbed reaches a log.
+            raise sender._error(e, recipients) from None
+        try:
+            refused = smtp.send_message(msg, from_addr=sender.username, to_addrs=recipients)
+        except Exception as e:  # noqa: BLE001
+            self._drop()  # the state of the connection is unknown; the message is not retried
+            raise sender._error(e, recipients) from None
         if refused:
             logger.warning("SMTP server refused %d of %d recipient(s)", len(refused), len(recipients))
         logger.info("sent message to %d recipient(s) via %s:%d", len(recipients) - len(refused or {}),
-                    self.server, self.port)
+                    sender.server, sender.port)
         return str(msg["Message-ID"])
+
+    def close(self) -> None:
+        """QUIT and release the connection. A failing QUIT is logged, never raised. Idempotent."""
+        self._closed = True
+        smtp, self._smtp = self._smtp, None
+        if smtp is None:
+            return
+        try:
+            smtp.quit()
+        except Exception as e:  # noqa: BLE001
+            logger.warning("SMTP quit failed (%s)", type(e).__name__)
+            _close_quietly(smtp)
+
+    def __enter__(self) -> SmtpSession:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    # -- connection management -------------------------------------------------
+
+    def _ready(self):
+        """The live connection for the next message: reuse it, or (re)connect once."""
+        smtp = self._smtp
+        if smtp is not None and not self._alive(smtp):
+            logger.info("SMTP connection lost; reconnecting")
+            self._drop()
+            smtp = None
+        if smtp is None:
+            smtp = self._smtp = self._sender._connect()
+        return smtp
+
+    @staticmethod
+    def _alive(smtp) -> bool:
+        try:
+            resp = smtp.noop()
+        except Exception:  # noqa: BLE001  (SMTPServerDisconnected, closed socket, timeout, ...)
+            return False
+        code = resp[0] if isinstance(resp, tuple) and resp else None
+        return not (isinstance(code, int) and code >= 400)  # e.g. 421: the server is closing
+
+    def _drop(self) -> None:
+        smtp, self._smtp = self._smtp, None
+        if smtp is not None:
+            _close_quietly(smtp)

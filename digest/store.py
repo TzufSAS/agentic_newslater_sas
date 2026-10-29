@@ -1,10 +1,16 @@
 """SQLite store: which items are new, what was delivered to whom, run history, source health.
 
 Items are user-agnostic and keyed on canonical URL; what a profile has already been
-shown lives in ``deliveries``. Claude's output is split the same way: ``item_enrichment``
-(description, topic) is user-agnostic, ``item_scores`` (score, reason) is per profile.
-What the Claude calls cost is in ``claude_calls`` (one row per request) and
-``call_source_usage`` (each call's estimated split by source). Datetimes are stored as
+shown lives in ``deliveries``. Claude's output is user-agnostic too (schema v7, one shared
+call scores every item against the whole taxonomy in topics.yaml): ``item_enrichment`` holds
+each item's description, primary group, one-line reason and the taxonomy version it was scored
+against, ``item_topic_scores`` its sparse sub-topic scores (1..3, no row = 0). Picking items
+for a subscriber is plain code on top of those. ``issues`` is one decision per subscriber per
+calendar period (UNIQUE profile_id + period_key): sent (with its ``sends`` row), empty (nothing to
+send) or dry-run; ``record_issue`` writes the decision, its email and its deliveries together.
+``item_scores`` (per-profile score and reason, before v7) is kept
+as history and no longer written. What the Claude calls cost is in ``claude_calls`` (one row
+per request) and ``call_source_usage`` (each call's estimated split by source). Datetimes are stored as
 fixed-width ISO-8601 UTC strings (so they sort lexicographically) and are always
 returned tz-aware UTC. Naive datetimes are rejected with ValueError.
 """
@@ -14,11 +20,12 @@ import json
 import logging
 import re
 import sqlite3
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from types import MappingProxyType
 
 from digest.sources.base import FetchResult, RawItem
 from digest.urls import CANON_VERSION
@@ -26,11 +33,13 @@ from digest.usage import TOKEN_FIELDS, ItemSize, SourceShare, allocate, whole_ca
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 RUN_STATUSES = frozenset({"ok", "partial", "failed"})
 RUN_MODES = frozenset({"dry-run", "preview", "send"})
 SEND_KINDS = frozenset({"preview", "send"})
+ISSUE_STATUSES = frozenset({"sent", "empty", "dry-run"})
+_ISSUE_KINDS = frozenset({"welcome", "daily", "weekly", "monthly"})
 DB_KINDS = frozenset({"dry-run", "live"})
 DRY_RUN_DB_NAME = "dry-run.db"
 
@@ -40,7 +49,7 @@ CREATE TABLE IF NOT EXISTS meta (
     value TEXT NOT NULL
 );
 
--- Keep items user-agnostic; per-user data belongs in deliveries and item_scores.
+-- Keep items user-agnostic; per-user data belongs in deliveries and issues (and the legacy item_scores).
 
 CREATE TABLE IF NOT EXISTS runs (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -195,6 +204,46 @@ CREATE TABLE IF NOT EXISTS call_source_usage (
 
 CREATE INDEX IF NOT EXISTS idx_call_source_usage_source ON call_source_usage(source_id);
 """
+
+# Added in schema v7 (shared scoring): one shared Claude call per batch of items returns a neutral
+# description, a shared one-line reason, one primary group and sparse sub-topic scores, for all
+# subscribers at once. Same one-transaction rule as v3-v6 (Store._migrate_v7; a crash leaves the
+# DB at v6). item_enrichment gets the primary ``group_id`` (its label goes to the old NOT NULL
+# ``topic`` column), the ``reason`` and the ``taxonomy_version`` (topics.yaml) the item was scored
+# against; pre-v7 rows get 0 and NULL group_id/reason, so they are scored again.
+# ``item_topic_scores`` is sparse: a sub-topic without a row scores 0, so "has been scored" is
+# ``item_enrichment.taxonomy_version >= 1``, never "has score rows". ``issues`` records one
+# decision per subscriber per calendar period (``period_key`` like 'd:2026-10-25',
+# 'w:<Sunday date>', 'm:<first-Sunday date>', local dates): 'sent' (``send_id`` is the email),
+# 'empty' or 'dry-run'; used from the next milestone. ``item_scores`` (per-profile scores) is
+# kept as history and no longer written by the pipeline.
+_V7 = """
+ALTER TABLE item_enrichment ADD COLUMN group_id TEXT;
+ALTER TABLE item_enrichment ADD COLUMN reason TEXT;
+ALTER TABLE item_enrichment ADD COLUMN taxonomy_version INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS item_topic_scores (
+    item_url TEXT NOT NULL REFERENCES items(url),
+    topic_id TEXT NOT NULL,
+    score    INTEGER NOT NULL CHECK (score IN (1, 2, 3)),
+    PRIMARY KEY (item_url, topic_id)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS issues (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id     INTEGER NOT NULL REFERENCES runs(id),
+    profile_id TEXT NOT NULL,
+    kind       TEXT NOT NULL CHECK (kind IN ('welcome', 'daily', 'weekly', 'monthly')),
+    period_key TEXT NOT NULL,
+    status     TEXT NOT NULL CHECK (status IN ('sent', 'empty', 'dry-run')),
+    send_id    INTEGER REFERENCES sends(id),
+    n_shown    INTEGER NOT NULL DEFAULT 0,
+    decided_at TEXT NOT NULL,
+    CHECK ((status = 'sent') = (send_id IS NOT NULL))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_issues_profile_period ON issues(profile_id, period_key);
+"""
 CLAUDE_USAGE_BY = frozenset({"source", "call_type", "profile", "run"})
 
 
@@ -209,6 +258,23 @@ class SendRecord:
     message_id: str
     recipients_count: int
     subject: str
+
+
+@dataclass(frozen=True)
+class IssueRecord:
+    """One decision about one subscriber's issue for one calendar period (``period_key``, e.g.
+    'd:2026-10-25'): 'sent' (``send_id`` is the email in ``sends``), 'empty' (nothing to send) or
+    'dry-run'. ``n_shown`` is how many items the issue holds. ``send_id`` is None on a record
+    you pass to ``record_issue`` (it assigns the id) and set on a 'sent' one read back."""
+
+    run_id: int
+    profile_id: str
+    kind: str  # welcome | daily | weekly | monthly
+    period_key: str
+    status: str  # sent | empty | dry-run
+    n_shown: int
+    decided_at: datetime
+    send_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -270,6 +336,27 @@ class Score:
     reason: str
     model: str
     scored_at: datetime
+
+
+@dataclass(frozen=True)
+class SharedEnrichment:
+    """The shared (subscriber-agnostic) Claude output for one item, scored against taxonomy
+    version ``taxonomy_version``. ``scores`` is sparse: sub-topic id -> 1..3, a sub-topic not
+    in it scores 0. It is kept as a read-only copy, so instances stay immutable (and compare
+    equal to one built from a plain dict)."""
+
+    item_url: str
+    description: str
+    group_id: str
+    group_label: str  # also written to the legacy NOT NULL item_enrichment.topic column
+    reason: str
+    scores: Mapping[str, int] = field(hash=False)
+    model: str
+    enriched_at: datetime
+    taxonomy_version: int  # >= 1; 0 only for pre-v7 rows, see Store.get_shared
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "scores", MappingProxyType(dict(self.scores)))
 
 
 @dataclass(frozen=True)
@@ -370,6 +457,14 @@ class Store:
                     "migrated database schema from v%d to v6 (%d Claude call(s) backfilled from run stats)",
                     version, n,
                 )
+        if version < 7:
+            # v6 -> v7: shared scoring (item_enrichment columns, item_topic_scores) + issues.
+            n = self._migrate_v7()
+            if row is not None:
+                logger.info(
+                    "migrated database schema from v%d to v7 (%d enriched item(s) to be scored again)",
+                    version, n,
+                )
         self._record_canon_version()
         return row is None
 
@@ -422,6 +517,18 @@ class Store:
                 n += len(calls)
             conn.execute("UPDATE meta SET value = '6' WHERE key = 'schema_version'")
         return n
+
+    def _migrate_v7(self) -> int:
+        """Add the shared-scoring columns and tables and ``issues`` in one transaction (a crash
+        leaves the DB at v6 and the migration simply runs again). Existing item_enrichment rows
+        keep their description and topic and get taxonomy_version 0, i.e. they need the shared
+        call again. Returns how many such rows there are."""
+        with self._tx() as conn:
+            for stmt in filter(str.strip, _V7.split(";")):
+                conn.execute(stmt)
+            n = conn.execute("SELECT COUNT(*) FROM item_enrichment").fetchone()[0]
+            conn.execute("UPDATE meta SET value = '7' WHERE key = 'schema_version'")
+        return int(n)
 
     @classmethod
     def _backfill_calls(cls, conn: sqlite3.Connection, run: sqlite3.Row) -> list[ClaudeCall]:
@@ -507,8 +614,8 @@ class Store:
             payloads.append(payload)
             sizes.append(ItemSize(r["source_id"], len(en._safe_json(payload)),
                                   len(json.dumps(answer, ensure_ascii=False))))
-        user = en.USER_TEMPLATE.format(interests="", topics="[]", items=en._safe_json(payloads), n=len(payloads))
-        return len(en.SYSTEM_PROMPT) + len(user), sizes
+        user = en.LEGACY_USER_TEMPLATE.format(interests="", topics="[]", items=en._safe_json(payloads), n=len(payloads))
+        return len(en.LEGACY_SYSTEM_PROMPT) + len(user), sizes
 
     def _init_db_kind(self, kind_for_new_db: str | None) -> str:
         row = self._conn.execute("SELECT value FROM meta WHERE key = 'db_kind'").fetchone()
@@ -650,6 +757,21 @@ class Store:
 
     # -- deliveries --------------------------------------------------------
 
+    def items_needing_enrichment(self, since_first_seen: datetime, taxonomy_version: int) -> list[RawItem]:
+        """Items first seen at/after ``since_first_seen`` that still need the shared Claude call:
+        no item_enrichment row yet, or one scored against a taxonomy older than
+        ``taxonomy_version`` (pre-v7 rows are version 0). Newest published first, undated last.
+        """
+        if not isinstance(taxonomy_version, int) or isinstance(taxonomy_version, bool) or taxonomy_version < 1:
+            raise ValueError(f"taxonomy_version must be an int >= 1, got {taxonomy_version!r}")
+        rows = self._conn.execute(
+            "SELECT i.* FROM items i LEFT JOIN item_enrichment e ON e.item_url = i.url "
+            "WHERE i.first_seen_at >= ? AND (e.item_url IS NULL OR e.taxonomy_version < ?) "
+            "ORDER BY i.published_at IS NULL, i.published_at DESC, i.rowid ASC",
+            (_to_db(since_first_seen, "since_first_seen"), taxonomy_version),
+        ).fetchall()
+        return [self._row_to_item(r) for r in rows]
+
     def undelivered_items(self, profile_id: str, since_first_seen: datetime) -> list[RawItem]:
         """Items not yet delivered to ``profile_id`` and first seen at/after ``since_first_seen``.
 
@@ -725,15 +847,16 @@ class Store:
             self._insert_send(conn, send)
 
     @staticmethod
-    def _insert_send(conn: sqlite3.Connection, send: SendRecord) -> None:
+    def _insert_send(conn: sqlite3.Connection, send: SendRecord) -> int:
         if send.kind not in SEND_KINDS:
             raise ValueError(f"kind must be one of {sorted(SEND_KINDS)}, got {send.kind!r}")
-        conn.execute(
+        cur = conn.execute(
             "INSERT INTO sends(run_id, profile_id, kind, sent_at, message_id, recipients_count, subject) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (send.run_id, send.profile_id, send.kind, _to_db(send.sent_at, "sent_at"),
              send.message_id, int(send.recipients_count), send.subject),
         )
+        return int(cur.lastrowid)
 
     def last_sent_at(self, profile_id: str, kind: str = "send") -> datetime | None:
         """When the newest email of ``kind`` went to ``profile_id`` (None if never)."""
@@ -753,10 +876,126 @@ class Store:
             for r in rows
         ]
 
+    # -- issues --------------------------------------------------------------
+
+    @staticmethod
+    def _row_to_issue(r: sqlite3.Row) -> IssueRecord:
+        return IssueRecord(
+            run_id=r["run_id"], profile_id=r["profile_id"], kind=r["kind"], period_key=r["period_key"],
+            status=r["status"], n_shown=r["n_shown"], decided_at=_from_db(r["decided_at"]),
+            send_id=r["send_id"],
+        )
+
+    def issue_for_period(self, profile_id: str, period_key: str) -> IssueRecord | None:
+        """The decision already recorded for ``profile_id`` in ``period_key`` (any status), else None."""
+        row = self._conn.execute(
+            "SELECT * FROM issues WHERE profile_id = ? AND period_key = ?", (profile_id, period_key)
+        ).fetchone()
+        return None if row is None else self._row_to_issue(row)
+
+    def issues(self, profile_id: str | None = None) -> list[IssueRecord]:
+        """Recorded issue decisions (of one profile, or all), oldest first (by id)."""
+        rows = self._conn.execute(
+            "SELECT * FROM issues" + (" WHERE profile_id = ?" if profile_id is not None else "") + " ORDER BY id",
+            (profile_id,) if profile_id is not None else (),
+        ).fetchall()
+        return [self._row_to_issue(r) for r in rows]
+
+    def is_new_subscriber(self, profile_id: str) -> bool:
+        """True while ``profile_id`` has never been dealt with: no issue row of any status (a
+        'dry-run' or 'empty' decision counts) and no real email (``sends.kind = 'send'``; a
+        'preview' does not count). A profile that was sent mail before issues existed is not new."""
+        row = self._conn.execute(
+            "SELECT EXISTS(SELECT 1 FROM issues WHERE profile_id = :p) "
+            "OR EXISTS(SELECT 1 FROM sends WHERE profile_id = :p AND kind = 'send') AS seen",
+            {"p": profile_id},
+        ).fetchone()
+        return not row["seen"]
+
+    def record_issue(
+        self,
+        issue: IssueRecord,
+        *,
+        send: SendRecord | None,
+        deliver: Iterable[str],
+        shown: Iterable[str],
+        delivered_at: datetime,
+    ) -> int:
+        """Record one issue decision atomically: the email (``send``), the issue row and the deliveries.
+
+        ``send`` is given iff ``issue.status == 'sent'``; it must be kind 'send' with the issue's
+        profile_id and run_id, and the issue row gets its id (``issue.send_id`` must be None).
+        ``deliver`` are the item urls handled for this profile (existing delivery rows are kept),
+        ``shown`` (a subset of ``deliver``) the ones in the issue; the rest get ``shown = 0``.
+        Returns how many delivery rows were new. ValueError for an invalid issue, a send that does
+        not fit it or ``shown`` not within ``deliver``, before the DB is touched; a violated
+        constraint (the profile already has an issue for ``period_key``, unknown run or item url)
+        raises sqlite3.IntegrityError. Either way nothing of the call is kept.
+        """
+        if issue.kind not in _ISSUE_KINDS:
+            raise ValueError(f"issue kind must be one of {sorted(_ISSUE_KINDS)}, got {issue.kind!r}")
+        if issue.status not in ISSUE_STATUSES:
+            raise ValueError(f"issue status must be one of {sorted(ISSUE_STATUSES)}, got {issue.status!r}")
+        for name in ("profile_id", "period_key"):
+            if not isinstance(getattr(issue, name), str) or not getattr(issue, name):
+                raise ValueError(f"issue {name} must be a non-empty string, got {getattr(issue, name)!r}")
+        if not isinstance(issue.n_shown, int) or isinstance(issue.n_shown, bool) or issue.n_shown < 0:
+            raise ValueError(f"issue n_shown must be an int >= 0, got {issue.n_shown!r}")
+        if issue.status == "empty" and issue.n_shown != 0:
+            raise ValueError(f"an empty issue shows nothing, got n_shown {issue.n_shown!r}")
+        if issue.send_id is not None:
+            raise ValueError("issue.send_id is assigned by record_issue; pass the email as send=")
+        decided = _to_db(issue.decided_at, "decided_at")
+        _to_db(delivered_at, "delivered_at")
+        if send is not None:
+            _to_db(send.sent_at, "sent_at")
+        if issue.status == "sent":
+            if send is None:
+                raise ValueError("a 'sent' issue needs its send record")
+            if send.kind != "send":
+                raise ValueError(f"the send of an issue must have kind 'send', got {send.kind!r}")
+            if send.profile_id != issue.profile_id:
+                raise ValueError("the send belongs to another profile than the issue")
+            if send.run_id != issue.run_id:
+                raise ValueError("the send belongs to another run than the issue")
+        elif send is not None:
+            raise ValueError(f"a {issue.status!r} issue has no email; send must be None")
+        urls = list(dict.fromkeys(deliver))
+        shown_urls = set(shown)
+        if not shown_urls <= set(urls):
+            raise ValueError(f"shown urls not in deliver: {sorted(shown_urls - set(urls))}")
+        with self._tx() as conn:
+            send_id = None if send is None else self._insert_send(conn, send)
+            conn.execute(
+                "INSERT INTO issues(run_id, profile_id, kind, period_key, status, send_id, n_shown, decided_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (issue.run_id, issue.profile_id, issue.kind, issue.period_key, issue.status, send_id,
+                 issue.n_shown, decided),
+            )
+            return self._insert_deliveries(conn, issue.profile_id, issue.run_id, urls, delivered_at, shown_urls)
+
+    def collected_on(self, start: datetime, end: datetime, *, include_dry_runs: bool = False) -> bool:
+        """Did a run that fetched successfully (status ok or partial) start in ``[start, end)``?
+
+        Runs of mode 'dry-run' count only with ``include_dry_runs``. Both bounds must be
+        timezone-aware; ``end`` before ``start`` is a ValueError (equal bounds: always False).
+        """
+        lo, hi = _to_db(start, "start"), _to_db(end, "end")
+        if hi < lo:
+            raise ValueError(f"end {end!r} is before start {start!r}")
+        row = self._conn.execute(
+            "SELECT EXISTS(SELECT 1 FROM runs WHERE status IN ('ok', 'partial') "
+            "AND started_at >= ? AND started_at < ?"
+            + ("" if include_dry_runs else " AND (mode IS NULL OR mode <> 'dry-run')")
+            + ") AS found",
+            (lo, hi),
+        ).fetchone()
+        return bool(row["found"])
+
     # -- enrichment ----------------------------------------------------------
 
     def _select_in(self, sql: str, params_head: tuple, urls: list[str]) -> list[sqlite3.Row]:
-        """Run ``sql`` (which ends in ``IN ({})``) over ``urls`` in batches below SQLite's variable limit."""
+        """Run ``sql`` (with one ``IN ({})``) over ``urls`` in batches below SQLite's variable limit."""
         rows: list[sqlite3.Row] = []
         for i in range(0, len(urls), 500):
             batch = urls[i : i + 500]
@@ -800,7 +1039,10 @@ class Store:
         }
 
     def save_enrichment(self, enrichments: Iterable[Enrichment], scores: Iterable[Score]) -> None:
-        """Upsert enrichment rows and score rows in one transaction (all or nothing)."""
+        """Upsert enrichment rows and score rows in one transaction (all or nothing).
+
+        Legacy (pre-v7) path: it leaves an existing row's group_id, reason, taxonomy_version and
+        item_topic_scores alone; a new row gets taxonomy_version 0."""
         with self._tx() as conn:
             for e in enrichments:
                 conn.execute(
@@ -820,6 +1062,84 @@ class Store:
                     "model = excluded.model, scored_at = excluded.scored_at",
                     (s.profile_id, s.item_url, s.score, s.reason, s.model, _to_db(s.scored_at, "scored_at")),
                 )
+
+    @staticmethod
+    def _check_shared(e: SharedEnrichment) -> None:
+        def bad_int(v) -> bool:
+            return not isinstance(v, int) or isinstance(v, bool)
+
+        if bad_int(e.taxonomy_version) or e.taxonomy_version < 1:
+            raise ValueError(f"{e.item_url}: taxonomy_version must be an int >= 1, got {e.taxonomy_version!r}")
+        for name in ("group_id", "group_label"):
+            if not isinstance(getattr(e, name), str) or not getattr(e, name):
+                raise ValueError(f"{e.item_url}: {name} must be a non-empty string, got {getattr(e, name)!r}")
+        for topic_id, score in e.scores.items():
+            if not isinstance(topic_id, str) or not topic_id:
+                raise ValueError(f"{e.item_url}: sub-topic id must be a non-empty string, got {topic_id!r}")
+            if bad_int(score) or score not in (1, 2, 3):
+                raise ValueError(f"{e.item_url}: score of {topic_id!r} must be 1..3, got {score!r}")
+
+    def save_shared_enrichment(self, rows: Iterable[SharedEnrichment]) -> None:
+        """Store shared Claude output, all or nothing.
+
+        Per row: upsert its item_enrichment row (the legacy ``topic`` column gets the group
+        label) and replace, not merge, its sub-topic scores (empty ``scores`` leaves none).
+        ValueError on a score outside 1..3, an empty sub-topic id, an empty group id/label, a
+        taxonomy_version below 1 or a naive enriched_at; sqlite3.IntegrityError (foreign key) on
+        an item_url that is not in ``items``. Either way nothing of the call is kept. A url given
+        twice: the last row wins.
+        """
+        with self._tx() as conn:
+            for e in rows:
+                self._check_shared(e)
+                conn.execute(
+                    "INSERT INTO item_enrichment(item_url, description, topic, model, enriched_at, "
+                    "group_id, reason, taxonomy_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT(item_url) DO UPDATE SET description = excluded.description, "
+                    "topic = excluded.topic, model = excluded.model, enriched_at = excluded.enriched_at, "
+                    "group_id = excluded.group_id, reason = excluded.reason, "
+                    "taxonomy_version = excluded.taxonomy_version",
+                    (e.item_url, e.description, e.group_label, e.model, _to_db(e.enriched_at, "enriched_at"),
+                     e.group_id, e.reason, e.taxonomy_version),
+                )
+                conn.execute("DELETE FROM item_topic_scores WHERE item_url = ?", (e.item_url,))
+                conn.executemany(
+                    "INSERT INTO item_topic_scores(item_url, topic_id, score) VALUES (?, ?, ?)",
+                    [(e.item_url, topic_id, score) for topic_id, score in e.scores.items()],
+                )
+
+    def get_shared(self, urls: Iterable[str], min_taxonomy_version: int = 1) -> dict[str, SharedEnrichment]:
+        """Shared Claude output of those of ``urls`` scored against taxonomy version
+        ``min_taxonomy_version`` or newer, with their scores (an empty mapping when no sub-topic
+        scored). ``min_taxonomy_version=0`` also returns pre-v7 rows: version 0, group_id and
+        reason '', no scores."""
+        rows = self._select_in(
+            "SELECT * FROM item_enrichment WHERE taxonomy_version >= ? AND item_url IN ({})",
+            (int(min_taxonomy_version),),
+            list(dict.fromkeys(urls)),
+        )
+        scores: dict[str, dict[str, int]] = {r["item_url"]: {} for r in rows}
+        for s in self._select_in(
+            "SELECT item_url, topic_id, score FROM item_topic_scores WHERE item_url IN ({}) "
+            "ORDER BY item_url, topic_id",
+            (),
+            list(scores),
+        ):
+            scores[s["item_url"]][s["topic_id"]] = int(s["score"])
+        return {
+            r["item_url"]: SharedEnrichment(
+                item_url=r["item_url"],
+                description=r["description"],
+                group_id=r["group_id"] or "",
+                group_label=r["topic"],
+                reason=r["reason"] or "",
+                scores=scores[r["item_url"]],
+                model=r["model"],
+                enriched_at=_from_db(r["enriched_at"]),
+                taxonomy_version=int(r["taxonomy_version"]),
+            )
+            for r in rows
+        }
 
     # -- Claude usage --------------------------------------------------------
 

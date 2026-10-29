@@ -1,0 +1,35 @@
+{# Section blocks shared by issue.txt.j2 and admin.txt.j2. #}
+{% macro item_sections(sections) %}
+{% for s in sections %}
+
+{{ ("* " if s.accent else "") ~ s.title|upper }}
+{{ "-" * 72 }}
+{% for it in s.items %}
+
+{{ it.title | wrap("") }}
+{% if it.meta %}
+{{ it.meta | wrap("  ") }}
+{% endif %}
+{% if it.description %}
+{{ it.description | wrap("  ") }}
+{% endif %}
+{% if it.reason %}
+{{ ("Why it matters: " ~ it.reason) | wrap("  ") }}
+{% endif %}
+{% if it.url %}
+{{ it.url }}
+{% endif %}
+{% endfor %}
+{% endfor %}
+{% endmacro %}
+
+{% macro line_sections(sections) %}
+{% for s in sections %}
+
+{{ s.title|upper }}
+{{ "-" * 72 }}
+{% for line in s.lines %}
+{{ ("* " ~ line) | wrap("  ") }}
+{% endfor %}
+{% endfor %}
+{% endmacro %}

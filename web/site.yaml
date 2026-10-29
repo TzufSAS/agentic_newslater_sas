@@ -1,0 +1,25 @@
+# Source of truth for the subscription site. This file is NOT served (Hosting serves only
+# web/public/). web/public/config.js, web/public/topics.json and web/firestore.rules are generated
+# from it and topics.yaml by scripts/build_web.py: edit this file, then run
+#   uv run python scripts/build_web.py
+# and commit the regenerated files (CI fails on stale ones: build_web.py --check).
+
+# The company email domain: only addresses @<domain> may subscribe (enforced by the Firestore
+# rules). It must never appear in anything served to browsers: config.js carries only its SHA-256.
+domain: miac.com
+
+# Firebase Hosting site (web/firebase.json must name the same site).
+hosting_site: sas-digest-subscribe
+
+# Firebase JS SDK version the page loads from https://www.gstatic.com/firebasejs/<version>/.
+sdk_version: "12.18.0"
+
+# Firebase web app config (Project settings > Your apps). Public by design: every Firebase web page
+# ships it; access is controlled by the Firestore rules and Auth settings, not by this key.
+firebase:
+  apiKey: "AIzaSyCpIOYfwzCXD9xn5wDb_pTqrFBl8jbpyE8"
+  authDomain: "sas-digest-subscribe-699ec.firebaseapp.com"
+  projectId: "sas-digest-subscribe-699ec"
+  storageBucket: "sas-digest-subscribe-699ec.firebasestorage.app"
+  messagingSenderId: "448267727824"
+  appId: "1:448267727824:web:8baab2077433c527d4ffd5"

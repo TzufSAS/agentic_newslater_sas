@@ -12,7 +12,7 @@ from fake_claude import FakeClient, Resp, StopDetails, Usage, text_resp
 import digest.sources.extract as extract
 from digest.compose import safe_url
 from digest.enrich import cost_usd
-from digest.pipeline import run_pipeline
+from digest.pipeline import run_digest
 from digest.sources.base import FETCHERS, FetchResult, RawItem, SourceConfig, run_fetcher
 from digest.store import Store
 
@@ -427,8 +427,7 @@ def extract_like():
 
 def _run(tmp_path, sources, **kw):
     with Store(tmp_path / "t.db", kind="dry-run") as s:
-        return run_pipeline(sources, s, T0, tmp_path / "out", profile_id="me",
-                            log_path=tmp_path / "runs.jsonl", **kw)
+        return run_digest(sources, s, T0, tmp_path / "out", log_path=tmp_path / "runs.jsonl", **kw)
 
 
 def test_extraction_cost_in_stats_and_log(tmp_path, extract_like):
@@ -450,15 +449,15 @@ def test_extraction_cost_in_stats_and_log(tmp_path, extract_like):
 
 
 def test_extraction_and_enrichment_costs_add_up(tmp_path, extract_like):
-    from fake_claude import scored
+    from fake_claude import topic_scored
 
     from digest.pipeline import EnrichOptions
-    from digest.registry import Profile
+    from digest.topics import load_taxonomy
 
-    profile = Profile(id="me", interests="AI agents", topics=["AI agents", "Other"])
-    enrich_client = FakeClient(scored(lambda it: 2))
+    taxonomy = load_taxonomy(Path(__file__).resolve().parent.parent / "topics.yaml")
+    enrich_client = FakeClient(topic_scored(lambda it: {"sas-ram": 2}))
     r = _run(tmp_path, [SourceConfig(id="one", name="one", type=_ExtractLike.type)],
-             enrichment=EnrichOptions(profile, enrich_client, "claude-haiku-5-5", "claude-sonnet-5-5"))
+             enrichment=EnrichOptions(taxonomy, enrich_client, "claude-haiku-5-5", "claude-sonnet-5-5"))
     ex_cost = cost_usd("claude-haiku-5-5", 20_000, 1_000)
     en_cost = r.stats["enrichment"]["cost_usd"]
     total = r.stats["claude_total"]
@@ -494,7 +493,8 @@ def test_cli_prints_extraction_cost(tmp_path, extract_like, capsys):
     reg.write_text(f"sources:\n  - {{id: one, name: One, type: {_ExtractLike.type}}}\n")
     repo = Path(__file__).resolve().parent.parent
     code = cli.main(["run", "--dry-run", "--no-enrich", "--sources", str(reg),
-                     "--profile", str(repo / "profile.yaml"), "--db", str(tmp_path / "d.db"),
+                     "--topics", str(repo / "topics.yaml"),
+                     "--db", str(tmp_path / "d.db"),
                      "--out", str(tmp_path / "out"), "--log", str(tmp_path / "runs.jsonl")])
     out = capsys.readouterr().out
     assert code == 0
@@ -508,7 +508,7 @@ def test_cli_prints_extraction_cost(tmp_path, extract_like, capsys):
 def test_extraction_calls_recorded_per_source(tmp_path, extract_like):
     srcs = [SourceConfig(id=i, name=i, type=_ExtractLike.type) for i in ("one", "broken")]
     with Store(tmp_path / "t.db", kind="dry-run") as s:
-        r = run_pipeline(srcs, s, T0, tmp_path / "out", profile_id="me", log_path=tmp_path / "runs.jsonl")
+        r = run_digest(srcs, s, T0, tmp_path / "out", log_path=tmp_path / "runs.jsonl")
         rows = [dict(x) for x in s._conn.execute("SELECT * FROM claude_calls ORDER BY id")]
         assert [(x["run_id"], x["call_type"], x["source_id"], x["profile_id"], x["n_items"], x["input_tokens"])
                 for x in rows] == [(r.run_id, "extract", "one", None, 9, 20_000),
