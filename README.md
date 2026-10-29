@@ -269,6 +269,9 @@ with `-f investigate=true`. The flow:
    - The job has no write access to GitHub: its token is read-only. No email, Firebase or digest
      secrets are present, and `DIGEST_DRY_RUN=1` is set. Web tools, `curl`, `gh api` and `git push`
      are denied.
+   - First, "Check the investigator key" makes one tiny request with that key and model. A key that
+     can't be used (invalid, no credit, no model access) stops the job there with the API's error.
+     When the agent itself fails, "Why the agent stopped" prints its final error.
 3. **`publish-issues`** and **`publish-pr`** run `scripts/publish_investigation.py`. It validates
    every request and then does the writes:
    - It enforces the title and body templates, keeps one open item per source, and accepts only

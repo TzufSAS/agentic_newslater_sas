@@ -369,3 +369,60 @@ def test_a_failed_agent_says_why_without_the_transcript(jobs, tmp_path):
     assert lines[0] == "subtype=success is_error=true turns=1 cost_usd=0"
     assert lines[1].startswith("Invalid API key") and len(lines[1]) == 500
     assert "PAGE CONTENT" not in proc.stdout
+
+
+_FAKE_CURL = """#!/usr/bin/env bash
+# Records its argv and the header file it was given, writes the canned response, prints the status.
+out=""; headers=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift ;;
+    -H) case "$2" in @*) headers="${2#@}" ;; esac; shift ;;
+  esac
+  printf '%s\\n' "$1" >> "$FAKE_DIR/argv"
+  shift
+done
+cp "$headers" "$FAKE_DIR/headers"
+cp "$FAKE_DIR/canned.json" "$out"
+cat "$FAKE_DIR/status"
+"""
+
+
+@needs_bash
+@pytest.mark.skipif(shutil.which("jq") is None, reason="needs jq")
+@pytest.mark.parametrize("status, canned, key, ok, expect", [
+    ("400", {"type": "error", "error": {"type": "invalid_request_error",
+                                        "message": "Your credit balance is too low to access the Anthropic API."}},
+     "sk-ant-test-secret-1234567890", False, "(HTTP 400): invalid_request_error: Your credit balance is too low"),
+    ("200", {"type": "message", "content": [{"type": "text", "text": "pong"}]},
+     "sk-ant-test-secret-1234567890", True, "The investigator key works with claude-sonnet-5-5."),
+    ("200", {}, "", False, "The FIXER_ANTHROPIC_API_KEY secret is not set."),
+])
+def test_key_check_stops_early_with_the_api_error_and_never_shows_the_key(jobs, tmp_path, status, canned, key, ok,
+                                                                          expect):
+    inv = jobs["investigate"]
+    names = [s.get("name") for s in inv["steps"]]
+    assert names.index("Check investigator mode") < names.index("Check the investigator key") < names.index(
+        "Check out code")
+    step = _step(inv, "Check the investigator key")
+    assert step["env"] == {"ANTHROPIC_API_KEY": "${{ secrets.FIXER_ANTHROPIC_API_KEY }}"}
+    assert "--model ${{ env.FIXER_MODEL }}" in _action_step(jobs)["with"]["claude_args"]
+
+    fake = tmp_path / "fake"
+    (fake / "bin").mkdir(parents=True)
+    curl = fake / "bin" / "curl"
+    curl.write_text(_FAKE_CURL)
+    curl.chmod(0o755)
+    (fake / "canned.json").write_text(json.dumps(canned))
+    (fake / "status").write_text(status)
+    env = {"PATH": f"{fake / 'bin'}:{os.environ['PATH']}", "FAKE_DIR": str(fake), "RUNNER_TEMP": str(tmp_path),
+           "FIXER_MODEL": "claude-sonnet-5-5", "ANTHROPIC_API_KEY": key}
+    proc = _run_step(step["run"], env, tmp_path)
+    assert (proc.returncode == 0) is ok, proc.stdout + proc.stderr
+    assert expect in proc.stdout
+    if key:
+        assert key not in proc.stdout + proc.stderr
+        assert key not in (fake / "argv").read_text()  # never on the command line
+        assert f"x-api-key: {key}" in (fake / "headers").read_text()
+        assert '"model":"claude-sonnet-5-5"' in (fake / "argv").read_text()
+    assert not list(tmp_path.glob("key-check-*")), "the header and response files are removed"

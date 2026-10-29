@@ -428,6 +428,8 @@ jobs:
       DIGEST_SOURCES: ${{ needs.digest.outputs.sources || 'sources.yaml' }}
       # The email kill switch: the sender refuses, whatever the agent runs.
       DIGEST_DRY_RUN: "1"
+      # The investigator's model (repo variable FIXER_MODEL), for the key check and the agent.
+      FIXER_MODEL: ${{ vars.FIXER_MODEL || 'claude-sonnet-5-5' }}
       # The agent's tools, as Claude Code permission rules (comma-separated, no spaces after the
       # commas). A deny rule beats any allow, including the skill's allowed-tools.
       # "Check investigator mode" combines them:
@@ -482,6 +484,34 @@ jobs:
           else
             echo "Investigator mode: $mode (not a run of main: always report)"
           fi
+
+      # Before the setup: one tiny request with the agent's key and model, so a key that can't be
+      # used (invalid, no credit, no access to the model) stops the job in seconds with the API's
+      # own error, instead of the agent failing after the setup with a one-line summary. The key
+      # goes only into a header file only this step reads, never onto a command line or the log.
+      - name: Check the investigator key
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.FIXER_ANTHROPIC_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
+            echo "::error::The FIXER_ANTHROPIC_API_KEY secret is not set."
+            exit 1
+          fi
+          umask 077
+          headers="$(mktemp "$RUNNER_TEMP/key-check-headers.XXXXXX")"
+          response="$(mktemp "$RUNNER_TEMP/key-check-response.XXXXXX")"
+          trap 'rm -f "$headers" "$response"' EXIT
+          printf 'x-api-key: %s\nanthropic-version: 2023-06-01\ncontent-type: application/json\n' "$ANTHROPIC_API_KEY" > "$headers"
+          body="$(jq -cn --arg model "$FIXER_MODEL" '{model: $model, max_tokens: 16, messages: [{role: "user", content: "ping"}]}')"
+          status="$(curl -sS --max-time 60 -o "$response" -w '%{http_code}' -H "@$headers" --data "$body" https://api.anthropic.com/v1/messages || true)"
+          if [ "$status" = "200" ]; then
+            echo "The investigator key works with $FIXER_MODEL."
+            exit 0
+          fi
+          detail="$(jq -r '"\(.error.type // "unknown error"): \(.error.message // "")"' "$response" 2> /dev/null | head -c 300 || true)"
+          echo "::error::The FIXER_ANTHROPIC_API_KEY key was refused for $FIXER_MODEL (HTTP ${status:-none}): ${detail:-no error message}"
+          exit 1
 
       # The full history: the agent reads `git log`, and the fix branches are bundled against
       # this run's commit. checkout's persisted credential is this job's read-only token (and
@@ -576,7 +606,7 @@ jobs:
           github_token: ${{ github.token }}
           prompt: /investigate-source-errors .investigation/in/errors.json ${{ steps.mode.outputs.mode }} ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} ${{ steps.mode.outputs.sources }}
           claude_args: |
-            --model ${{ vars.FIXER_MODEL || 'claude-sonnet-5-5' }}
+            --model ${{ env.FIXER_MODEL }}
             --max-turns 60
             --allowedTools "${{ steps.mode.outputs.allowed }}"
             --disallowedTools "${{ steps.mode.outputs.denied }}"
