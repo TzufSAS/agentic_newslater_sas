@@ -114,7 +114,12 @@ _BODY_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")  # no "/", "\", lea
 _DEFAULT_BRANCH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}")
 _SERVER_URL = re.compile(r"https://[A-Za-z0-9.-]+(:[0-9]+)?")
 _RUN_ID = re.compile(r"[0-9]{1,20}")
-_MENTION = re.compile(r"@(?=[A-Za-z0-9-])")
+# GitHub only reads "@name" as a mention after a non-word character (or at the start), and never
+# inside a link it auto-links. So an @ after a letter, digit or "_" (an email address) is left
+# alone, and so is an @ in a URL with a real domain and path (youtube.com/@channel).
+# "https://@someone" has no domain, is not auto-linked, and is still neutralized.
+_MENTION = re.compile(r"(?<![A-Za-z0-9_])@(?=[A-Za-z0-9-])")
+_LINKED_URL = re.compile(r"https?://[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?::[0-9]+)?/[^\s<>()\[\]\"'`]*")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _URL_IN_OUTPUT = re.compile(r"https://[^\s<>()\"']+")
 _ZWSP = "\u200b"  # zero-width space
@@ -172,8 +177,14 @@ def display(argv: list[str]) -> str:
 
 
 def neutralize_mentions(text: str) -> str:
-    """``@name`` → ``@<zero-width space>name``: nobody gets pinged by text the agent wrote or quoted."""
-    return _MENTION.sub("@" + _ZWSP, text)
+    """``@name`` → ``@<zero-width space>name``: nobody gets pinged by text the agent wrote or quoted.
+    Links and email addresses stay intact (see _MENTION)."""
+    parts, pos = [], 0
+    for url in _LINKED_URL.finditer(text):
+        parts += [_MENTION.sub("@" + _ZWSP, text[pos:url.start()]), url.group(0)]
+        pos = url.end()
+    parts.append(_MENTION.sub("@" + _ZWSP, text[pos:]))
+    return "".join(parts)
 
 
 def md_escape(text: Any) -> str:

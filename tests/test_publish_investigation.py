@@ -426,8 +426,9 @@ def test_mentions_are_neutralized_and_the_footer_appended(env):
     assert env.main(fake) == 0
     body = fake.bodies[0]
     zw = "\u200b"
-    assert f"@{zw}octocat" in body and f"@{zw}SAS/maintainers" in body and f"me@{zw}example.com" in body
+    assert f"@{zw}octocat" in body and f"@{zw}SAS/maintainers" in body
     assert "@octocat" not in body and "@SAS/" not in body
+    assert "mail me@example.com" in body  # an email address is not a mention
     assert "`@` alone and @ space" in body
     title = fake.find("gh", "issue", "create")[0][fake.find("gh", "issue", "create")[0].index("--title") + 1]
     assert title == TITLE_ISSUE + f" for @{zw}SASSoftware"
@@ -454,7 +455,32 @@ def test_a_body_carrying_its_own_marker_is_rejected(env, capsys):
 
 
 def test_neutralize_mentions_unit():
-    assert pub.neutralize_mentions("@a @-b @1 @ c a@b") == "@\u200ba @\u200b-b @\u200b1 @ c a@\u200bb"
+    zw = "\u200b"
+    assert pub.neutralize_mentions("@a @-b @1 @ c a@b") == f"@{zw}a @{zw}-b @{zw}1 @ c a@b"
+
+
+@pytest.mark.parametrize("text, expected", [
+    # mentions: start of text, after spaces and punctuation, teams, inside code (GitHub would not ping
+    # there, but a fence is easy to fake, so code is not trusted to be inert)
+    ("@octocat", "@\u200boctocat"),
+    ("(@octocat), [@octocat]", "(@\u200boctocat), [@\u200boctocat]"),
+    ("cc @SAS/maintainers", "cc @\u200bSAS/maintainers"),
+    ("`@octocat`", "`@\u200boctocat`"),
+    ("\u00e9@octocat", "\u00e9@\u200boctocat"),  # GitHub's \W is ASCII: \u00e9 counts as a boundary
+    # not mentions: email addresses and other word-character prefixes
+    ("mail me@example.com or a.b_c@x.org", "mail me@example.com or a.b_c@x.org"),
+    ("x_@octocat", "x_@octocat"),
+    # links with a real domain and a path stay intact, in plain text, markdown links and code
+    ("GET https://www.youtube.com/@SASSoftware/about -> 200", "GET https://www.youtube.com/@SASSoftware/about -> 200"),
+    ("[page](https://www.youtube.com/@SASUsers/videos)", "[page](https://www.youtube.com/@SASUsers/videos)"),
+    ("`https://youtube.com/@DavidWeik` then @octocat", "`https://youtube.com/@DavidWeik` then @\u200boctocat"),
+    ("http://host.example:8080/a/@b", "http://host.example:8080/a/@b"),
+    # not real links, so still neutralized: no domain, or no path before the @
+    ("https://@octocat", "https://@\u200boctocat"),
+    ("see youtube.com/@SASSoftware", "see youtube.com/@\u200bSASSoftware"),
+])
+def test_neutralize_mentions_keeps_links_and_emails(text, expected):
+    assert pub.neutralize_mentions(text) == expected
 
 
 # --------------------------------------------------------------------------------------------------------------
