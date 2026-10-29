@@ -425,4 +425,5 @@ def test_key_check_stops_early_with_the_api_error_and_never_shows_the_key(jobs, 
         assert key not in (fake / "argv").read_text()  # never on the command line
         assert f"x-api-key: {key}" in (fake / "headers").read_text()
         assert '"model":"claude-sonnet-5-5"' in (fake / "argv").read_text()
+        assert '"max_tokens":32000' in (fake / "argv").read_text()  # agent-sized, not a 16-token ping
     assert not list(tmp_path.glob("key-check-*")), "the header and response files are removed"

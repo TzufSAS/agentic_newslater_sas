@@ -485,10 +485,13 @@ jobs:
             echo "Investigator mode: $mode (not a run of main: always report)"
           fi
 
-      # Before the setup: one tiny request with the agent's key and model, so a key that can't be
-      # used (invalid, no credit, no access to the model) stops the job in seconds with the API's
-      # own error, instead of the agent failing after the setup with a one-line summary. The key
-      # goes only into a header file only this step reads, never onto a command line or the log.
+      # Before the setup: one request with the agent's key and model, so a key that can't be used
+      # (invalid, no credit, no access to the model) stops the job in seconds with the API's own
+      # error, instead of the agent failing after the setup with a one-line summary. It asks for
+      # an agent-sized max_tokens (Claude Code asks for tens of thousands): a 16-token ping passed
+      # on 2026-10-29 while the agent's first request with the same key was refused for credit.
+      # The reply to "ping" is a few tokens, so it costs a fraction of a cent. The key goes only
+      # into a header file only this step reads, never onto a command line or the log.
       - name: Check the investigator key
         env:
           ANTHROPIC_API_KEY: ${{ secrets.FIXER_ANTHROPIC_API_KEY }}
@@ -503,8 +506,8 @@ jobs:
           response="$(mktemp "$RUNNER_TEMP/key-check-response.XXXXXX")"
           trap 'rm -f "$headers" "$response"' EXIT
           printf 'x-api-key: %s\nanthropic-version: 2023-06-01\ncontent-type: application/json\n' "$ANTHROPIC_API_KEY" > "$headers"
-          body="$(jq -cn --arg model "$FIXER_MODEL" '{model: $model, max_tokens: 16, messages: [{role: "user", content: "ping"}]}')"
-          status="$(curl -sS --max-time 60 -o "$response" -w '%{http_code}' -H "@$headers" --data "$body" https://api.anthropic.com/v1/messages || true)"
+          body="$(jq -cn --arg model "$FIXER_MODEL" '{model: $model, max_tokens: 32000, messages: [{role: "user", content: "Reply with the single word: pong"}]}')"
+          status="$(curl -sS --max-time 120 -o "$response" -w '%{http_code}' -H "@$headers" --data "$body" https://api.anthropic.com/v1/messages || true)"
           if [ "$status" = "200" ]; then
             echo "The investigator key works with $FIXER_MODEL."
             exit 0
