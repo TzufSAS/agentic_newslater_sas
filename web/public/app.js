@@ -13,8 +13,12 @@ const EMAIL_KEY = "sas-digest.signin-email";
 
 const TEXT = {
   emailInvalid: "כתובת האימייל אינה תקינה",
-  linkSent:
-    "שלחנו קישור כניסה לכתובת שהזנת. אם הוא לא מגיע תוך כמה דקות, כדאי לבדוק גם בתיקיית דואר הזבל.",
+  // The address sits in its own LTR island so "@" and "." stay in place inside the Hebrew line.
+  linkSent: (email) => [
+    "שלחנו קישור כניסה לכתובת ",
+    h("bdi", { dir: "ltr", text: email }),
+    ". אם הוא לא מגיע תוך כמה דקות, כדאי לבדוק גם בתיקיית דואר הזבל.",
+  ],
   linkExpired: "הקישור כבר לא בתוקף. אפשר לבקש קישור חדש.",
   registered:
     "נרשמת! מייל הפתיחה יגיע בבוקר יום העבודה הבא, ואחריו העדכונים לפי התדירות שבחרת.",
@@ -77,14 +81,15 @@ function show(name, { focus = false } = {}) {
 let statusTimer = 0;
 
 // Writes into the one persistent live region. The short delay makes a repeated
-// message (for example after "send again") announce again.
+// message (for example after "send again") announce again. The message is a string or a list of
+// strings and nodes.
 function setStatus(message, kind = "info") {
   const region = $("status");
   clearTimeout(statusTimer);
   region.replaceChildren();
   if (!message) return;
   statusTimer = setTimeout(() => {
-    region.append(h("p", { class: `notice notice-${kind}`, text: message }));
+    region.append(h("p", { class: `notice notice-${kind}` }, ...[message].flat()));
   }, 60);
 }
 
@@ -555,7 +560,7 @@ async function startApp(topicsPromise) {
     try {
       await sendLink(email);
       pendingEmail = email;
-      setStatus(TEXT.linkSent, "info");
+      setStatus(TEXT.linkSent(email), "info");
       show("sent");
     } catch (err) {
       console.error(err);
@@ -578,7 +583,7 @@ async function startApp(topicsPromise) {
     setBusy(button, true);
     try {
       await sendLink(email);
-      setStatus(TEXT.linkSent, "info");
+      setStatus(TEXT.linkSent(email), "info");
     } catch (err) {
       console.error(err);
       setStatus(friendlyError(err), "error");
