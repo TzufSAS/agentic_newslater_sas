@@ -1,8 +1,8 @@
 """``python -m digest subscribers``: the admin's view of who gets the digest.
 
-One row per active subscriber, oldest sign-up first: email, cadence, topics, profile_id, the
-sign-up date, the last issue recorded for the profile, how many issues were sent and when the
-next regular one is due. The subscribers come from the same source ``run`` uses
+One row per active subscriber, oldest sign-up first: email, cadence, email language, topics,
+profile_id, the sign-up date, the last issue recorded for the profile, how many issues were sent
+and when the next regular one is due. The subscribers come from the same source ``run`` uses
 (``--subscribers file:<path> | firestore``, default $DIGEST_SUBSCRIBERS, else firestore); the
 issue history comes from a copy of the digest database (``--db``).
 
@@ -32,7 +32,7 @@ from digest.topics import DEFAULT_TOPICS_PATH, Taxonomy, load_taxonomy
 
 NONE = "—"
 WELCOME_NEXT = "welcome next work-day"  # a profile without history gets a welcome issue first
-COLUMNS = ("email", "cadence", "topics", "profile_id", "since", "last issue", "sent", "next")
+COLUMNS = ("email", "cadence", "lang", "topics", "profile_id", "since", "last issue", "sent", "next")
 MAX_TOPICS_CHARS = 50  # the topics column of the table (the CSV keeps them whole)
 
 _EPILOG = """\
@@ -154,7 +154,7 @@ def _row(sub: Subscriber, taxonomy: Taxonomy, history: History | None, today: da
         sent = str(history.sent[sub.profile_id])
         if sub.profile_id not in history.seen:
             nxt = WELCOME_NEXT
-    return [sub.email, sub.cadence, topics, sub.profile_id,
+    return [sub.email, sub.cadence, sub.lang, topics, sub.profile_id,
             sub.created_at.astimezone(schedule.TZ).date().isoformat(), last, sent, nxt]
 
 
@@ -163,7 +163,8 @@ def _shorten(text: str, width: int) -> str:
 
 
 def _table(rows: list[list[str]]) -> list[str]:
-    shown = [[_shorten(c, MAX_TOPICS_CHARS) if i == 2 else c for i, c in enumerate(r)] for r in rows]
+    topics_col = COLUMNS.index("topics")
+    shown = [[_shorten(c, MAX_TOPICS_CHARS) if i == topics_col else c for i, c in enumerate(r)] for r in rows]
     widths = [max(len(c) for c in col) for col in zip(COLUMNS, *shown)]
     sent_col = COLUMNS.index("sent")
 

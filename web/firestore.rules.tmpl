@@ -37,13 +37,14 @@ service cloud.firestore {
     }
 
     // The document the page writes: exactly these fields, the signed-in address, a known cadence,
-    // 1-40 distinct known topic ids of which at least one is not a source filter, the server's
-    // timestamp and active == true.
+    // a known email language (he or en), 1-40 distinct known topic ids of which at least one is not
+    // a source filter, the server's timestamp and active == true.
     function isValidNewSubscription(sub) {
-      return sub.keys().hasAll(['email', 'topics', 'cadence', 'created_at', 'active'])
-        && sub.keys().hasOnly(['email', 'topics', 'cadence', 'created_at', 'active'])
+      return sub.keys().hasAll(['email', 'topics', 'cadence', 'lang', 'created_at', 'active'])
+        && sub.keys().hasOnly(['email', 'topics', 'cadence', 'lang', 'created_at', 'active'])
         && sub.email == request.auth.token.email
         && sub.cadence in ['daily', 'weekly', 'monthly']
+        && sub.lang in ['he', 'en']
         && sub.topics is list
         && sub.topics.size() >= 1
         && sub.topics.size() <= 40

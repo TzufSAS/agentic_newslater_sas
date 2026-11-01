@@ -1,14 +1,17 @@
 {# Shared page shell for the subscriber issues and the admin email.
-   Children fill: preheader, header_extra, body (table rows), footer. Context: title, heading, label. #}
+   Children fill: preheader, header_extra, body (table rows), footer. Context: title, heading, label;
+   issues also pass lang and rtl (the admin email is always English). #}
+{% from "_parts.html.j2" import rtl_cell, rtl_align %}
+{% set rtl = rtl|default(false) %}
 <!doctype html>
-<html lang="en">
+<html lang="{{ lang|default('en') }}"{% if rtl %} dir="rtl"{% endif %}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light">
 <title>{{ title }}</title>
 </head>
-<body style="margin:0;padding:0;background-color:#f3f4f6;">
+<body{% if rtl %} dir="rtl"{% endif %} style="margin:0;padding:0;background-color:#f3f4f6;">
 {# Preheader: shown by mail clients next to the subject, invisible in the body #}
 <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:#f3f4f6;font-size:1px;line-height:1px;">
 {% block preheader %}{% endblock %}
@@ -17,13 +20,17 @@
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#f3f4f6;">
 <tr>
 <td align="center" style="padding:16px 8px;">
-<table role="presentation" width="640" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:640px;background-color:#ffffff;border:1px solid #e5e7eb;border-radius:8px;">
+<table role="presentation" width="640" cellpadding="0" cellspacing="0" border="0"{% if rtl %} dir="rtl"{% endif %} style="width:100%;max-width:640px;background-color:#ffffff;border:1px solid #e5e7eb;border-radius:8px;">
 
 {# ---- header ---- #}
 <tr>
-<td style="padding:24px 24px 16px 24px;border-bottom:1px solid #e5e7eb;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+<td{{ rtl_cell(rtl) }} style="padding:24px 24px 16px 24px;border-bottom:1px solid #e5e7eb;{{ rtl_align(rtl) }}font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
 {% if label %}
+{% if rtl %}
+<div style="font-size:13px;line-height:18px;color:#6b7280;">{{ label }}</div>
+{% else %}
 <div style="font-size:12px;line-height:16px;letter-spacing:1px;text-transform:uppercase;color:#6b7280;">{{ label }}</div>
+{% endif %}
 {% endif %}
 <div style="font-size:24px;line-height:30px;font-weight:700;color:#111827;padding-top:2px;">{{ heading }}</div>
 {% block header_extra %}{% endblock %}
@@ -38,7 +45,7 @@
 <td style="padding:24px 24px 24px 24px;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
 <tr>
-<td style="border-top:1px solid #e5e7eb;padding-top:12px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:12px;line-height:18px;color:#6b7280;">
+<td{{ rtl_cell(rtl) }} style="border-top:1px solid #e5e7eb;padding-top:12px;{{ rtl_align(rtl) }}font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:12px;line-height:18px;color:#6b7280;">
 {% block footer %}{% endblock %}
 </td>
 </tr>

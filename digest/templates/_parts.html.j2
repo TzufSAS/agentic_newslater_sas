@@ -1,33 +1,47 @@
-{# Row macros shared by issue.html.j2 and admin.html.j2. #}
+{# Row macros shared by issue.html.j2 and admin.html.j2.
+   rtl: a right-to-left (Hebrew) issue. Outlook desktop ignores inherited direction, so every
+   content cell repeats dir/align itself (rtl_cell) and its style gets text-align (rtl_align). #}
 
-{% macro heading_row(title, accent=false, star=false) %}
+{% macro rtl_cell(rtl) %}{% if rtl %} dir="rtl" align="right"{% endif %}{% endmacro %}
+{% macro rtl_align(rtl) %}{% if rtl %}text-align:right;{% endif %}{% endmacro %}
+{# Letter-spacing and uppercase mean nothing in Hebrew; a right-to-left heading drops them and is a bit bigger. #}
+{% macro caps(rtl) %}{% if rtl %}font-size:15px;line-height:20px;{% else %}font-size:13px;line-height:18px;{% endif %}font-weight:700;{% if not rtl %}letter-spacing:1px;text-transform:uppercase;{% endif %}{% endmacro %}
+
+{% macro heading_row(title, accent=false, star=false, rtl=false) %}
 <tr>
-<td style="padding:24px 24px 4px 24px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+<td{{ rtl_cell(rtl) }} style="padding:24px 24px 4px 24px;{{ rtl_align(rtl) }}font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
 {% if accent %}
-<div style="font-size:13px;line-height:18px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#92400e;border-bottom:2px solid #f59e0b;padding-bottom:6px;">{% if star %}&#9733; {% endif %}{{ title }}</div>
+<div style="{{ caps(rtl) }}color:#92400e;border-bottom:2px solid #f59e0b;padding-bottom:6px;">{% if star %}&#9733; {% endif %}{{ title }}</div>
 {% else %}
-<div style="font-size:13px;line-height:18px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#1d4ed8;border-bottom:2px solid #bfdbfe;padding-bottom:6px;">{{ title }}</div>
+<div style="{{ caps(rtl) }}color:#1d4ed8;border-bottom:2px solid #bfdbfe;padding-bottom:6px;">{{ title }}</div>
 {% endif %}
 </td>
 </tr>
 {% endmacro %}
 
-{% macro item_rows(items) %}
+{# In a right-to-left issue each text block carries its own direction: titles are usually an
+   English island (still aligned to the right edge), and description/reason are Hebrew unless
+   the item fell back to English text. The "why" label stays in the issue's language. #}
+{% macro item_rows(items, why="Why it matters:", rtl=false) %}
 {% for it in items %}
 <tr>
-<td style="padding:12px 24px 4px 24px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
-<div style="font-size:17px;line-height:24px;font-weight:600;color:#111827;">
+<td{{ rtl_cell(rtl) }} style="padding:12px 24px 4px 24px;{{ rtl_align(rtl) }}font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+<div{% if rtl %} dir="{{ it.title_dir }}"{% endif %} style="font-size:17px;line-height:24px;font-weight:600;color:#111827;{{ rtl_align(rtl) }}">
 {% if it.url %}<a href="{{ it.url }}" style="color:#1d4ed8;text-decoration:underline;">{{ it.title }}</a>{% else %}{{ it.title }}{% endif %}
 
 </div>
 {% if it.meta %}
-<div style="font-size:13px;line-height:18px;color:#6b7280;padding-top:2px;">{{ it.meta }}</div>
+<div{% if rtl %} dir="rtl"{% endif %} style="font-size:13px;line-height:18px;color:#6b7280;padding-top:2px;{{ rtl_align(rtl) }}">{{ it.meta }}</div>
 {% endif %}
 {% if it.description %}
-<div style="font-size:15px;line-height:22px;color:#1f2937;padding-top:6px;">{{ it.description }}</div>
+<div{% if rtl %} dir="{{ it.description_dir }}"{% endif %} style="font-size:15px;line-height:22px;color:#1f2937;padding-top:6px;{{ rtl_align(rtl) }}">{{ it.description }}</div>
 {% endif %}
 {% if it.reason %}
-<div style="font-size:14px;line-height:20px;color:#374151;padding-top:6px;"><span style="color:#92400e;font-weight:600;">Why it matters:</span> {{ it.reason }}</div>
+{% if rtl %}
+<div dir="rtl" style="font-size:14px;line-height:20px;color:#374151;padding-top:6px;text-align:right;"><span style="color:#92400e;font-weight:600;">{{ why }}</span> <span dir="{{ it.reason_dir }}">{{ it.reason }}</span></div>
+{% else %}
+<div style="font-size:14px;line-height:20px;color:#374151;padding-top:6px;"><span style="color:#92400e;font-weight:600;">{{ why }}</span> {{ it.reason }}</div>
+{% endif %}
 {% endif %}
 </td>
 </tr>

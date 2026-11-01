@@ -710,6 +710,22 @@ h1 {
   outline-offset: 2px;
 }
 
+/* Language options: the same cards without the calendar glyph, two across. */
+.cadence-plain .cadence-face {
+  grid-template-columns: auto 1fr;
+  grid-template-areas:
+    "mark name"
+    "mark when";
+  row-gap: 2px;
+  padding: 14px 16px;
+}
+
+@media (min-width: 640px) {
+  .langs {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
 /* Four weeks, Sunday on the start side; the last two columns are Friday and Saturday. */
 .cal {
   --cell: 8px;

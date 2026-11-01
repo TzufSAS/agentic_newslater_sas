@@ -74,9 +74,11 @@ def topic_scored(
             {
                 "id": it["id"],
                 "description": f"About {it['title']}.",
+                "description_he": f"על {it['title']}.",
                 "scores": [{"topic": t, "score": s} for t, s in score_fn(it).items()],
                 "group": group(it) if callable(group) else group,
                 "reason": f"Why {it['title']}",
+                "reason_he": f"למה {it['title']}",
             }
             for it in request_items(kwargs)
         ]

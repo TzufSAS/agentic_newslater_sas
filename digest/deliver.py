@@ -50,7 +50,7 @@ from typing import Any
 from digest import schedule
 from digest.compose import admin_subject, issue_subject, render_admin, render_issue
 from digest.models import AdminReport, Issue, IssueItem
-from digest.select import Selection, pick
+from digest.select import Pick, Selection, pick
 from digest.sources.base import RawItem
 from digest.store import IssueRecord, SendRecord, SharedEnrichment, Store
 from digest.subscribers import ADMIN_PROFILE_ID, Subscriber
@@ -188,11 +188,22 @@ def _write_files(
     return html_path, text_path
 
 
-def _group_label(taxonomy: Taxonomy, group_id: str, stored: str) -> str:
+def _group_label(taxonomy: Taxonomy, group_id: str, stored: str, lang: str = "en") -> tuple[str, bool]:
+    """(section heading in ``lang``, whether it is the catch-all OTHER_GROUP) of an item shown
+    under ``group_id``; ``stored`` is the item's stored (English) primary group label."""
     try:
-        return taxonomy.group(group_id).label
+        group = taxonomy.group(group_id)
     except KeyError:  # select only hands out groups of known sub-topics; defensive
-        return stored or taxonomy.group(OTHER_GROUP).label
+        if stored:
+            return stored, False
+        group = taxonomy.group(OTHER_GROUP)
+    return group.label_for(lang), group.id == OTHER_GROUP
+
+
+def _in_lang(english: str, hebrew: str, lang: str) -> str:
+    """The Hebrew text for a Hebrew issue when there is one (items scored before Hebrew was
+    added have none), else the English."""
+    return hebrew if lang == "he" and hebrew else english
 
 
 # ---------------------------------------------------------------- who is due, and what they get
@@ -267,6 +278,22 @@ def select_for(candidates: Candidates, sub: Subscriber, spec: schedule.IssueSpec
                 cap=r.cap, per_source_cap=r.per_source_cap, min_score=r.min_score, sources=sub.sources)
 
 
+def _issue_item(p: Pick, taxonomy: Taxonomy, names: Mapping[str, str], lang: str) -> IssueItem:
+    group_label, is_other = _group_label(taxonomy, p.group_id, p.shared.group_label, lang)
+    return IssueItem(
+        title=p.item.title,
+        url=p.item.url,
+        source_name=names.get(p.item.source_id, p.item.source_id),
+        published_at=p.item.published_at,
+        author=p.item.author,
+        description=_in_lang(p.shared.description, p.shared.description_he, lang),
+        reason=_in_lang(p.shared.reason, p.shared.reason_he, lang),
+        score=p.score,
+        group_label=group_label,
+        is_other=is_other,
+    )
+
+
 def build_issue(
     sub: Subscriber,
     spec: schedule.IssueSpec,
@@ -277,30 +304,23 @@ def build_issue(
     admin_email: str | None,
 ) -> Issue:
     """The email content of one issue. Only shared Claude output and item metadata go in
-    (never the raw snippet); the admin address only into an empty weekly/monthly issue."""
-    items = tuple(
-        IssueItem(
-            title=p.item.title,
-            url=p.item.url,
-            source_name=names.get(p.item.source_id, p.item.source_id),
-            published_at=p.item.published_at,
-            author=p.item.author,
-            description=p.shared.description,
-            reason=p.shared.reason,
-            score=p.score,
-            group_label=_group_label(taxonomy, p.group_id, p.shared.group_label),
-        )
-        for p in selection.shown
-    )
+    (never the raw snippet); the admin address only into an empty weekly/monthly issue.
+
+    In the subscriber's language (``sub.lang``): descriptions, reasons (each falling back to
+    the English when the item has no Hebrew), section headings and footer topic labels. Titles,
+    source names and authors stay as the source wrote them."""
+    lang = sub.lang
+    items = tuple(_issue_item(p, taxonomy, names, lang) for p in selection.shown)
     return Issue(
         kind=spec.kind,
         cadence=sub.cadence,
         send_date=local_today,
         label=spec.label,
         items=items,
-        topic_labels=tuple(taxonomy.summarize(sub.choices)),
+        topic_labels=tuple(taxonomy.summarize(sub.choices, lang)),
         next_issue=schedule.next_send_date(sub.cadence, local_today) if spec.kind == "welcome" else None,
         admin_email=admin_email if spec.kind in ("weekly", "monthly") and not items else None,
+        lang=lang,
     )
 
 

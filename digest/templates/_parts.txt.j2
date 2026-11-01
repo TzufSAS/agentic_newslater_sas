@@ -1,8 +1,10 @@
 {# Section blocks shared by issue.txt.j2 and admin.txt.j2. #}
-{% macro item_sections(sections) %}
+{# upper=false for a Hebrew issue: Hebrew has no case, and an English group name among
+   Hebrew ones should not shout. #}
+{% macro item_sections(sections, why="Why it matters:", upper=true) %}
 {% for s in sections %}
 
-{{ ("* " if s.accent else "") ~ s.title|upper }}
+{{ ("* " if s.accent else "") ~ (s.title|upper if upper else s.title) }}
 {{ "-" * 72 }}
 {% for it in s.items %}
 
@@ -14,7 +16,7 @@
 {{ it.description | wrap("  ") }}
 {% endif %}
 {% if it.reason %}
-{{ ("Why it matters: " ~ it.reason) | wrap("  ") }}
+{{ (why ~ " " ~ it.reason) | wrap("  ") }}
 {% endif %}
 {% if it.url %}
 {{ it.url }}

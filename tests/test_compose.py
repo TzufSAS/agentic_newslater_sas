@@ -528,3 +528,227 @@ def test_admin_text_wraps_and_has_no_address_unless_given():
     html, text = render_admin(full_report())
     assert "@" not in html and "@" not in text
     assert "mailto:" not in html
+
+
+# ================================================================ Hebrew issues
+
+RLM = "‏"
+
+
+def he_item(title, **kw) -> IssueItem:
+    kw.setdefault("description", f"תיאור של {title}")
+    kw.setdefault("reason", f"חשוב כי {title}")
+    return iitem(title, **kw)
+
+
+def he_issue(items=(), kind="daily", cadence=None, **kw) -> Issue:
+    kw.setdefault("topics", ("Viya", "סוכני AI"))
+    return issue(items, kind, cadence, lang="he", **kw)
+
+
+def he_text(text: str) -> str:
+    """The plain-text part without its right-to-left marks, whitespace collapsed."""
+    return flat(text.replace(RLM, ""))
+
+
+def test_other_section_is_found_by_flag_not_label():
+    items = [iitem("Grouped", score=1, group="Viya"),
+             iitem("Misc", score=2, group="Leftovers", is_other=True),
+             iitem("Zed", score=1, group="Zeta")]
+    html, text = render_issue(issue(items))
+    # "Leftovers" sorts last although it has the best score and an ordinary name
+    assert pos(html, ">Viya<") < pos(html, ">Zeta<") < pos(html, ">Leftovers<")
+    assert pos(text, "\nZETA\n") < pos(text, "\nLEFTOVERS\n")
+
+
+def test_english_issue_is_left_to_right_without_direction_markup():
+    for kind in LABELS:
+        html, text = render_issue(issue(sample_items(), kind))
+        assert '<html lang="en">' in html
+        assert "dir=" not in html and "text-align:right" not in html
+        assert RLM not in text
+
+
+def test_hebrew_issue_is_right_to_left():
+    html, _ = render_issue(he_issue([he_item("Release notes", score=3), he_item("B")], "weekly"))
+    assert '<html lang="he" dir="rtl">' in html
+    assert '<body dir="rtl"' in html
+    # every content cell carries its own direction (Outlook does not inherit it)
+    cells = re.findall(r"<td[^>]*font-family[^>]*>", html)
+    assert cells and all('dir="rtl" align="right"' in c and "text-align:right" in c for c in cells)
+    # Hebrew needs neither letter-spacing nor uppercase
+    assert "text-transform:uppercase" not in html and "letter-spacing" not in html
+
+
+def test_hebrew_item_layout():
+    it = he_item("Release notes: what's new?", score=3, src="SAS Blogs", day=13, author="Ann",
+                 url="https://example.com/rn")
+    html, text = render_issue(he_issue([it]))
+    # the English title is an LTR island, still aligned to the right edge
+    assert re.search(r'<div dir="ltr" style="[^"]*text-align:right;">\s*<a href="https://example.com/rn"',
+                     html)
+    assert "SAS Blogs · 13 באוקטובר · מאת Ann" in html
+    assert '<div dir="rtl" style="font-size:15px' in html  # Hebrew description
+    assert ('<span style="color:#92400e;font-weight:600;">למה זה חשוב:</span> '
+            '<span dir="rtl">חשוב כי Release notes: what&#39;s new?</span>') in html
+    assert "&#9733; מומלצים במיוחד" in html
+    out = he_text(text)
+    assert "* מומלצים במיוחד" in out
+    assert "SAS Blogs · 13 באוקטובר · מאת Ann" in out
+    assert "למה זה חשוב: חשוב כי Release notes" in out
+    assert "Why it matters" not in html + text and "Top picks" not in html + text
+
+
+def test_hebrew_item_with_english_fallback_text():
+    it = iitem("Old item", description="An English description.", reason="An English reason.")
+    html, text = render_issue(he_issue([it]))
+    assert '<div dir="ltr" style="font-size:15px' in html
+    assert "An English description.</div>" in html
+    # the label stays Hebrew; the English reason is isolated so its period stays at its end
+    assert ('<div dir="rtl" style="font-size:14px;line-height:20px;color:#374151;padding-top:6px;'
+            'text-align:right;"><span style="color:#92400e;font-weight:600;">למה זה חשוב:</span> '
+            '<span dir="ltr">An English reason.</span></div>') in html
+    # an all-English line of the text part gets no right-to-left mark
+    assert "  An English description." in text.splitlines()
+
+
+def test_hebrew_text_part_marks_hebrew_lines_rtl():
+    it = he_item("Title", src="SAS Blogs", url="https://example.com/t",
+                 description="SAS Viya " + "מילה " * 30)
+    _, text = render_issue(he_issue([it], "weekly"))
+    for ln in text.splitlines():
+        if re.search(r"[֐-׿]", ln):
+            assert ln.startswith(RLM), ln
+        else:
+            assert RLM not in ln, ln
+        assert len(ln.lstrip(RLM)) <= TEXT_WIDTH or ln.startswith("http"), ln
+    lines = text.splitlines()
+    assert "Title" in lines and "https://example.com/t" in lines  # English title and URL untouched
+    assert RLM + "  SAS Blogs · 13 באוקטובר" in lines
+
+
+def test_hebrew_subjects():
+    two = [he_item("a"), he_item("b")]
+    assert issue_subject(he_issue(two, "daily")) == "עדכוני SAS · יום א׳, 25 באוקטובר · 2 חדשים"
+    assert issue_subject(he_issue(two[:1], "daily")) == "עדכוני SAS · יום א׳, 25 באוקטובר · חדש אחד"
+    # 25 Oct 2026 is a Sunday: the weekly issue covers the previous full week
+    assert issue_subject(he_issue(two, "weekly")) == "עדכוני SAS השבועיים · שבוע 18–24 באוקטובר · 2 חדשים"
+    # the first Sunday of October was the 4th: the monthly issue covers September's period
+    assert issue_subject(he_issue(two, "monthly")) == "עדכוני SAS החודשיים · ספטמבר · 2 חדשים"
+    assert issue_subject(he_issue(two, "welcome")) == "ברוכים הבאים לעדכוני SAS · 2 המלצות"
+    assert issue_subject(he_issue(two[:1], "welcome")) == "ברוכים הבאים לעדכוני SAS · המלצה אחת"
+    assert issue_subject(he_issue([], "welcome")) == "ברוכים הבאים לעדכוני SAS"
+    assert issue_subject(he_issue([], "daily")) == "עדכוני SAS · יום א׳, 25 באוקטובר · אין חדש"
+    assert issue_subject(he_issue([], "weekly")).endswith(" · אין חדש בנושאים שבחרתם")
+    html, _ = render_issue(he_issue(two, "weekly"))
+    assert f"<title>{issue_subject(he_issue(two, 'weekly'))}</title>" in html
+
+
+def test_hebrew_week_label_across_months():
+    iss = he_issue([he_item("a")], "weekly", send_date=date(2026, 11, 1))
+    assert "שבוע 25–31 באוקטובר" in issue_subject(iss)
+    iss = he_issue([he_item("a")], "weekly", send_date=date(2026, 11, 8))
+    assert "שבוע 1–7 בנובמבר" in issue_subject(iss)
+    iss = he_issue([he_item("a")], "weekly", send_date=date(2026, 10, 4))
+    assert "שבוע 27 בספטמבר – 3 באוקטובר" in issue_subject(iss)
+
+
+@pytest.mark.parametrize("kind,heading,label", [
+    ("daily", "עדכוני SAS", "יום א׳, 25 באוקטובר"),
+    ("weekly", "עדכוני SAS השבועיים", "שבוע 18–24 באוקטובר"),
+    ("monthly", "עדכוני SAS החודשיים", "ספטמבר"),
+])
+def test_hebrew_header_per_kind(kind, heading, label):
+    html, text = render_issue(he_issue([he_item("a")], kind))
+    assert f">{heading}</div>" in html
+    assert f'<div style="font-size:13px;line-height:18px;color:#6b7280;">{label}</div>' in html
+    assert text.splitlines()[0] == f"{RLM}{heading} - {label}"
+
+
+@pytest.mark.parametrize("cadence,phrase", [
+    ("daily", "עדכון יומי בימים א׳–ה׳ בבוקר"),
+    ("weekly", "עדכון שבועי כל יום ראשון בבוקר"),
+    ("monthly", "עדכון חודשי ביום ראשון הראשון בכל חודש"),
+])
+def test_hebrew_welcome_intro_and_footer(cadence, phrase):
+    html, text = render_issue(he_issue([he_item("a")], "welcome", cadence))
+    intro = ("ריכזנו כאן את הפריטים הבולטים מהשבוע האחרון בנושאים שבחרתם. "
+             f"מעכשיו תקבלו {phrase}.")
+    assert ">ברוכים הבאים לעדכוני SAS</div>" in html
+    assert intro in plain(html) and intro in he_text(text)
+    word = {"daily": "יומית", "weekly": "שבועית", "monthly": "חודשית"}[cadence]
+    footer = f"המייל הזה נשלח אליכם כי נרשמתם לעדכוני SAS בתדירות {word}, בנושאים: Viya, סוכני AI."
+    assert footer in plain(html) and footer in he_text(text)
+    assert "התיאורים נכתבו על ידי Claude" in plain(html)
+    assert text.rstrip().splitlines()[-1] == RLM + "התיאורים נכתבו על ידי Claude"
+    assert "5 פריטים" not in html and "פריט אחד בנושאים שבחרתם" in html  # preheader
+
+
+@pytest.mark.parametrize("kind,msg", [
+    ("daily", "היום לא מצאנו שום דבר חדש בנושאים שבחרתם."),
+    ("weekly", "השבוע לא מצאנו שום דבר חדש בנושאים שבחרתם."),
+    ("monthly", "החודש לא מצאנו שום דבר חדש בנושאים שבחרתם."),
+])
+def test_empty_hebrew_issue(kind, msg):
+    html, text = render_issue(he_issue([], kind, admin_email="admin@example.org", topics=()))
+    assert msg in plain(html) and msg in he_text(text)
+    assert "המייל הזה נשלח אליכם כי נרשמתם לעדכוני SAS" in plain(html)
+    assert "בנושאים:" not in plain(html)
+    assert "התיאורים נכתבו" not in html
+    if kind == "daily":
+        assert "admin@example.org" not in html + text
+        return
+    # the address is an LTR island inside the Hebrew line
+    assert ('רוצים עוד? כתבו אל <span dir="ltr"><a href="mailto:admin@example.org" '
+            'style="color:#1d4ed8;text-decoration:underline;">admin@example.org</a></span>'
+            ' כדי להוסיף נושאים.') in html
+    assert "רוצים עוד? כתבו אל admin@example.org כדי להוסיף נושאים." in he_text(text)
+
+
+@pytest.mark.parametrize("cadence,word", [("daily", "היומי"), ("weekly", "השבועי"), ("monthly", "החודשי")])
+def test_empty_hebrew_welcome(cadence, word):
+    html, text = render_issue(he_issue([], "welcome", cadence, next_issue=date(2026, 11, 1)))
+    msg = (f"בשבוע האחרון לא מצאנו שום דבר חדש בנושאים שבחרתם. "
+           f"העדכון {word} הראשון יגיע ביום א׳, 1 בנובמבר.")
+    assert msg in plain(html) and msg in he_text(text)
+    assert "ריכזנו" not in plain(html)
+    html, _ = render_issue(he_issue([], "welcome", cadence, next_issue=None))
+    assert "יגיע" not in html
+
+
+def test_hebrew_other_section_last_and_label_kept():
+    items = [he_item("Misc", score=2, group="אחר", is_other=True),
+             he_item("Viya one", score=1, group="Viya"),
+             he_item("Agents", score=1, group="סוכני AI"),
+             he_item("Unlabelled", score=1, group="")]
+    html, text = render_issue(he_issue(items))
+    # the flagged group and the unlabelled items (shown under the Hebrew catch-all title) come last
+    assert pos(html, ">Viya<") < pos(html, ">סוכני AI<") < pos(html, ">אחר<")
+    assert pos(html, ">סוכני AI<") < pos(html, ">שונות<")
+    assert "\nViya\n" in text  # no uppercasing of section titles in a Hebrew issue
+
+
+def test_hebrew_dates_in_meta_line_use_jerusalem_time():
+    late = he_item("Late", published_at=datetime(2026, 12, 13, 22, 30, tzinfo=timezone.utc), src="S")
+    html, _ = render_issue(he_issue([late]))
+    assert "S · 14 בדצמבר" in html
+
+
+def test_hebrew_issue_is_escaped_too():
+    evil = he_item("<script>x</script>", url="javascript:alert(1)",
+                   description="<b>תיאור</b>", reason="<i>סיבה</i>")
+    html, text = render_issue(he_issue([evil], "weekly", admin_email="a@b.co\" onclick=\"1"))
+    assert "<script" not in html and "<b>" not in html and "<i>" not in html
+    assert "javascript:" not in html + text
+    assert "mailto:" not in html
+
+
+def test_unknown_language_is_rejected():
+    with pytest.raises(ValueError):
+        render_issue(issue([iitem("a")], lang="fr"))
+
+
+def test_admin_email_stays_english():
+    html, _ = render_admin(full_report())
+    assert '<html lang="en">' in html and "dir=" not in html
+    assert "letter-spacing:1px;text-transform:uppercase" in html

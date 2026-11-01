@@ -43,15 +43,19 @@ class Topic:
     id: str
     group_id: str
     label: str  # English, used in emails
-    label_he: str  # Hebrew (product terms stay English), used on the subscription page
+    label_he: str  # Hebrew (product terms stay English), used on the subscription page and Hebrew emails
     description: str  # one line for Claude: what belongs here
+
+    def label_for(self, lang: str) -> str:
+        """The label in an email language: Hebrew for "he", else English."""
+        return self.label_he if lang == "he" else self.label
 
 
 @dataclass(frozen=True)
 class Group:
     id: str
     label: str  # English, used in emails
-    label_he: str  # Hebrew, used on the subscription page
+    label_he: str  # Hebrew, used on the subscription page and Hebrew emails
     topics: tuple[Topic, ...]
     subscribable: bool = True  # False only for OTHER_GROUP
     # A source filter group (no sub-topics): choosing it lets this source id's items through.
@@ -61,6 +65,10 @@ class Group:
     @property
     def is_filter(self) -> bool:
         return self.include_source is not None
+
+    def label_for(self, lang: str) -> str:
+        """The label in an email language: Hebrew for "he", else English."""
+        return self.label_he if lang == "he" else self.label
 
 
 @dataclass(frozen=True)
@@ -168,8 +176,9 @@ class Taxonomy:
             raise ValueError(f"unknown topic ids: {', '.join(repr(u) for u in unknown)}")
         return selected
 
-    def summarize(self, choices: Iterable[str]) -> list[str]:
-        """English labels for an email footer: what a subscriber's ``choices`` cover.
+    def summarize(self, choices: Iterable[str], lang: str = "en") -> list[str]:
+        """Labels for an email footer, in the email language ``lang`` (Hebrew for "he", else
+        English): what a subscriber's ``choices`` cover.
 
         Taxonomy order. A group whose sub-topics are all chosen (via its group id or one by
         one) shows its group label once; otherwise each chosen sub-topic shows its own label.
@@ -184,10 +193,10 @@ class Taxonomy:
         for group in self.groups:
             chosen = [t for t in group.topics if t.id in selected]
             if group.topics and len(chosen) == len(group.topics):
-                labels[group.label] = None
+                labels[group.label_for(lang)] = None
             else:
-                labels.update((t.label, None) for t in chosen)
-        labels.update((g.label, None) for g in self._chosen_filters(choices))
+                labels.update((t.label_for(lang), None) for t in chosen)
+        labels.update((g.label_for(lang), None) for g in self._chosen_filters(choices))
         return list(labels)
 
 

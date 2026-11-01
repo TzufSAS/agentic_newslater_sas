@@ -722,3 +722,92 @@ def test_one_smtp_session_for_every_message(tmp_path, live, feed):
     assert [m[0] for m in conn.messages] == ["a@example.com", "b@example.com", ADMIN]
     assert all(m[2] == "auto-generated" for m in conn.messages)
     assert [s.message_id for s in live.sends()] == [i.message_id for i in r.issues] + [r.admin["message_id"]]
+
+
+# ---------------------------------------------------------------- the issue's language
+
+from dataclasses import replace  # noqa: E402
+
+from digest.deliver import build_issue  # noqa: E402
+from digest.select import Pick, Selection  # noqa: E402
+
+WEEKLY = schedule.IssueSpec("weekly", "w:2026-11-08", "the week", datetime(2026, 10, 25, tzinfo=UTC),
+                            schedule.RULES["weekly"])
+NAMES = {"s": "Source S"}
+
+
+def pick_of(it: RawItem, score: int = 3, group_id: str | None = None, **he) -> Pick:
+    """A pick of ``it`` (tagged as in item()), its shared row with the Hebrew texts in ``he``."""
+    sh = replace(shared(it, at(SUN)), **he)
+    return Pick(it, sh, score, group_id or sh.group_id)
+
+
+def issue_for(subscriber: Subscriber, *picks: Pick):
+    return build_issue(subscriber, WEEKLY, Selection(tuple(picks), (), 0, 0), TAXONOMY, NAMES, SUN, ADMIN)
+
+
+def test_a_hebrew_issue_uses_the_hebrew_text_and_falls_back_to_english():
+    a = pick_of(item(1, "cloud:3"), description_he="על Item 1.", reason_he="למה Item 1")
+    b = pick_of(item(2, "sas-ram:2"), score=2)  # scored before Hebrew: no Hebrew text
+    c = pick_of(item(3, "sas-ram:3"), description_he="על Item 3.")  # only one of the two
+    he = replace(sub("h1", "weekly", ("ai-agents", "cloud")), lang="he")
+    issue = issue_for(he, a, b, c)
+    assert issue.lang == "he"
+    one, two, three = issue.items
+    assert (one.description, one.reason) == ("על Item 1.", "למה Item 1")
+    assert (two.description, two.reason) == ("About [sas-ram:2] Item 2.", "Why [sas-ram:2] Item 2")
+    assert (three.description, three.reason) == ("על Item 3.", "Why [sas-ram:3] Item 3")
+    cloud_group = TAXONOMY.group_of("cloud")
+    assert [i.group_label for i in issue.items] == [
+        cloud_group.label_he, TAXONOMY.group("ai-agents").label_he, TAXONOMY.group("ai-agents").label_he]
+    # titles, sources and authors stay as written
+    assert [(i.title, i.source_name, i.author) for i in issue.items] == [
+        (p.item.title, "Source S", "Ann") for p in (a, b, c)]
+    assert not any(i.is_other for i in issue.items)
+    assert issue.topic_labels == (TAXONOMY.group("ai-agents").label_he, TAXONOMY.topic("cloud").label_he)
+    assert issue.topic_labels == tuple(TAXONOMY.summarize(he.choices, "he"))
+
+
+def test_an_english_issue_is_unchanged_by_the_hebrew_text():
+    a = pick_of(item(1, "cloud:3"), description_he="על Item 1.", reason_he="למה Item 1")
+    en = sub("e1", "weekly", ("ai-agents", "cloud"))
+    assert en.lang == "en"
+    issue = issue_for(en, a)
+    assert issue.lang == "en"
+    (one,) = issue.items
+    assert (one.description, one.reason) == ("About [cloud:3] Item 1.", "Why [cloud:3] Item 1")
+    assert one.group_label == TAXONOMY.group_of("cloud").label and one.is_other is False
+    assert issue.topic_labels == ("AI agents", TAXONOMY.topic("cloud").label)
+
+
+@pytest.mark.parametrize("lang", ["en", "he"])
+def test_is_other_marks_the_catch_all_group(lang):
+    other = TAXONOMY.group(OTHER_GROUP)
+    it = item(1, "cloud:3")
+    reader = replace(sub("x1", "weekly", ("cloud",)), lang=lang)
+    picks = (
+        pick_of(it),  # an ordinary group
+        pick_of(it, group_id=OTHER_GROUP),
+        pick_of(it, group_id="since-removed", group_label=""),  # unknown, no stored label: Other
+        pick_of(it, group_id="since-removed", group_label="Old label"),  # unknown: its stored label
+    )
+    got = [(i.group_label, i.is_other) for i in issue_for(reader, *picks).items]
+    assert got == [(TAXONOMY.group_of("cloud").label_for(lang), False), (other.label_for(lang), True),
+                   (other.label_for(lang), True), ("Old label", False)]
+
+
+def test_the_hebrew_text_is_scored_stored_and_reaches_a_hebrew_reader(tmp_path, drydb, feed, monkeypatch):
+    from digest import deliver
+
+    built = []
+    real = deliver.build_issue
+    monkeypatch.setattr(deliver, "build_issue", lambda *a, **kw: built.append(real(*a, **kw)) or built[-1])
+    feed["s"] = [item(1, "cloud:3")]
+    he = replace(sub("h1", "daily", ("cloud",)), lang="he")
+    r = go(tmp_path, drydb, at(SUN), [he], mode="dry-run")
+    assert statuses(r) == {"h1": ("welcome", "dry-run", 1)}
+    url = item(1, "cloud:3").url
+    row = drydb.get_shared([url])[url]
+    assert (row.description_he, row.reason_he) == ("על [cloud:3] Item 1.", "למה [cloud:3] Item 1")
+    (issue,) = built
+    assert issue.lang == "he" and issue.items[0].description == "על [cloud:3] Item 1."

@@ -550,3 +550,17 @@ def test_summarize_lone_string_is_one_id(tax):
 def test_summarize_real_taxonomy(real):
     assert real.summarize(["cloud", "ai-agents"]) == ["AI agents", "Cloud providers"]
     assert real.summarize(["sas-ram", "cloud"]) == ["SAS Retrieval Agent Manager (RAM)", "Cloud providers"]
+
+
+def test_summarize_in_hebrew_real_taxonomy(real):
+    labels = real.summarize(["cloud", "ai-agents", "github"], "he")
+    assert labels == [real.group("ai-agents").label_he, real.topic("cloud").label_he, real.group("github").label_he]
+    assert labels[0] == "סוכני AI"
+    assert real.summarize(["cloud", "ai-agents"], "en") == real.summarize(["cloud", "ai-agents"])  # en = default
+
+
+def test_label_for():
+    t = Topic("a-one", "a", "A one", "א אחד", "desc")
+    g = Group("a", "A", "א", (t,))
+    assert (t.label_for("he"), t.label_for("en")) == ("א אחד", "A one")
+    assert (g.label_for("he"), g.label_for("en")) == ("א", "A")

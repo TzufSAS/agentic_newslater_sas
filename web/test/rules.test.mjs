@@ -40,7 +40,7 @@ const FILTER_IDS = TOPICS.groups.filter((g) => g.filter === true).map((g) => g.i
 const ALICE = 'alice-uid';
 const BOB = 'bob-uid';
 const ALICE_EMAIL = `alice@${DOMAIN}`;
-const KEYS = ['email', 'topics', 'cadence', 'created_at', 'active'];
+const KEYS = ['email', 'topics', 'cadence', 'lang', 'created_at', 'active'];
 
 // A group id (= the whole group) and a sub-topic id from another group.
 const SUBJECTS = TOPICS.groups.filter((g) => g.filter !== true);
@@ -60,6 +60,7 @@ function subscription(changes = {}) {
     email: ALICE_EMAIL,
     topics: [GROUP_ID, TOPIC_ID],
     cadence: 'weekly',
+    lang: 'he',
     created_at: serverTimestamp(),
     active: true,
     ...changes,
@@ -112,6 +113,12 @@ describe('firestore.rules', () => {
     for (const cadence of ['daily', 'weekly', 'monthly']) {
       test(`cadence ${cadence} is allowed`, async () => {
         await assertSucceeds(setDoc(subscriberRef(userDb()), subscription({ cadence })));
+      });
+    }
+
+    for (const lang of ['he', 'en']) {
+      test(`lang ${lang} is allowed`, async () => {
+        await assertSucceeds(setDoc(subscriberRef(userDb()), subscription({ lang })));
       });
     }
 
@@ -184,6 +191,9 @@ describe('firestore.rules', () => {
       ...Object.fromEntries(KEYS.map((key) => [`missing key ${key}`, without(key)])),
       'unknown cadence': subscription({ cadence: 'hourly' }),
       'cadence with different case': subscription({ cadence: 'Weekly' }),
+      'unknown lang': subscription({ lang: 'fr' }),
+      'lang with different case': subscription({ lang: 'HE' }),
+      'lang is not a string': subscription({ lang: 1 }),
       'no topics': subscription({ topics: [] }),
       '41 topics': subscription({ topics: Array.from({ length: 41 }, (_, i) => ALLOWED[i % ALLOWED.length]) }),
       'an unknown topic id': subscription({ topics: [GROUP_ID, 'not-a-topic'] }),

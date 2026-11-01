@@ -4,7 +4,8 @@ Items are user-agnostic and keyed on canonical URL; what a profile has already b
 shown lives in ``deliveries``. Claude's output is user-agnostic too (schema v7, one shared
 call scores every item against the whole taxonomy in topics.yaml): ``item_enrichment`` holds
 each item's description, primary group, one-line reason and the taxonomy version it was scored
-against, ``item_topic_scores`` its sparse sub-topic scores (1..3, no row = 0). Picking items
+against, ``item_topic_scores`` its sparse sub-topic scores (1..3, no row = 0); since v8 also the
+Hebrew description and reason ('' for items scored before, which fall back to English). Picking items
 for a subscriber is plain code on top of those. ``issues`` is one decision per subscriber per
 calendar period (UNIQUE profile_id + period_key): sent (with its ``sends`` row), empty (nothing to
 send) or dry-run; ``record_issue`` writes the decision, its email and its deliveries together.
@@ -33,7 +34,7 @@ from digest.usage import TOKEN_FIELDS, ItemSize, SourceShare, allocate, whole_ca
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 RUN_STATUSES = frozenset({"ok", "partial", "failed"})
 RUN_MODES = frozenset({"dry-run", "preview", "send"})
@@ -244,6 +245,14 @@ CREATE TABLE IF NOT EXISTS issues (
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_issues_profile_period ON issues(profile_id, period_key);
 """
+
+# Added in schema v8 (Hebrew emails): the shared call also writes the description and reason in
+# Hebrew. Same one-transaction rule as v3-v7 (Store._migrate_v8). Rows from before get '' and are
+# NOT scored again: their Hebrew-language readers see the English text until they age out.
+_V8 = """
+ALTER TABLE item_enrichment ADD COLUMN description_he TEXT NOT NULL DEFAULT '';
+ALTER TABLE item_enrichment ADD COLUMN reason_he TEXT NOT NULL DEFAULT ''
+"""
 CLAUDE_USAGE_BY = frozenset({"source", "call_type", "profile", "run"})
 
 
@@ -354,6 +363,8 @@ class SharedEnrichment:
     model: str
     enriched_at: datetime
     taxonomy_version: int  # >= 1; 0 only for pre-v7 rows, see Store.get_shared
+    description_he: str = ""  # Hebrew; "" when there is none (pre-v8 rows): use the English
+    reason_he: str = ""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "scores", MappingProxyType(dict(self.scores)))
@@ -465,6 +476,11 @@ class Store:
                     "migrated database schema from v%d to v7 (%d enriched item(s) to be scored again)",
                     version, n,
                 )
+        if version < 8:
+            # v7 -> v8: Hebrew description and reason columns on item_enrichment.
+            self._migrate_v8()
+            if row is not None:
+                logger.info("migrated database schema from v%d to v8", version)
         self._record_canon_version()
         return row is None
 
@@ -529,6 +545,14 @@ class Store:
             n = conn.execute("SELECT COUNT(*) FROM item_enrichment").fetchone()[0]
             conn.execute("UPDATE meta SET value = '7' WHERE key = 'schema_version'")
         return int(n)
+
+    def _migrate_v8(self) -> None:
+        """Add item_enrichment.description_he / reason_he ('' on existing rows) in one
+        transaction (a crash leaves the DB at v7 and the migration simply runs again)."""
+        with self._tx() as conn:
+            for stmt in filter(str.strip, _V8.split(";")):
+                conn.execute(stmt)
+            conn.execute("UPDATE meta SET value = '8' WHERE key = 'schema_version'")
 
     @classmethod
     def _backfill_calls(cls, conn: sqlite3.Connection, run: sqlite3.Row) -> list[ClaudeCall]:
@@ -1094,13 +1118,15 @@ class Store:
                 self._check_shared(e)
                 conn.execute(
                     "INSERT INTO item_enrichment(item_url, description, topic, model, enriched_at, "
-                    "group_id, reason, taxonomy_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                    "group_id, reason, taxonomy_version, description_he, reason_he) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                     "ON CONFLICT(item_url) DO UPDATE SET description = excluded.description, "
                     "topic = excluded.topic, model = excluded.model, enriched_at = excluded.enriched_at, "
                     "group_id = excluded.group_id, reason = excluded.reason, "
-                    "taxonomy_version = excluded.taxonomy_version",
+                    "taxonomy_version = excluded.taxonomy_version, "
+                    "description_he = excluded.description_he, reason_he = excluded.reason_he",
                     (e.item_url, e.description, e.group_label, e.model, _to_db(e.enriched_at, "enriched_at"),
-                     e.group_id, e.reason, e.taxonomy_version),
+                     e.group_id, e.reason, e.taxonomy_version, e.description_he, e.reason_he),
                 )
                 conn.execute("DELETE FROM item_topic_scores WHERE item_url = ?", (e.item_url,))
                 conn.executemany(
@@ -1112,7 +1138,7 @@ class Store:
         """Shared Claude output of those of ``urls`` scored against taxonomy version
         ``min_taxonomy_version`` or newer, with their scores (an empty mapping when no sub-topic
         scored). ``min_taxonomy_version=0`` also returns pre-v7 rows: version 0, group_id and
-        reason '', no scores."""
+        reason '', no scores. Rows scored before v8 have description_he and reason_he ''."""
         rows = self._select_in(
             "SELECT * FROM item_enrichment WHERE taxonomy_version >= ? AND item_url IN ({})",
             (int(min_taxonomy_version),),
@@ -1137,6 +1163,8 @@ class Store:
                 model=r["model"],
                 enriched_at=_from_db(r["enriched_at"]),
                 taxonomy_version=int(r["taxonomy_version"]),
+                description_he=r["description_he"] or "",
+                reason_he=r["reason_he"] or "",
             )
             for r in rows
         }

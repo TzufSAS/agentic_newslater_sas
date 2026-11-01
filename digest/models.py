@@ -19,7 +19,9 @@ class SourceAlert:
 
 @dataclass(frozen=True)
 class IssueItem:
-    """One selected item of a subscriber issue (shared Claude output, already scored for them)."""
+    """One selected item of a subscriber issue (shared Claude output, already scored for them).
+    description, reason and group_label are in the issue's language (English when an item has
+    no Hebrew text yet); title, source_name and author stay as the source wrote them."""
 
     title: str
     url: str
@@ -29,7 +31,8 @@ class IssueItem:
     description: str
     reason: str
     score: int  # the subscriber's best score over their topics, 1..3
-    group_label: str  # section heading; "Other" is always shown last
+    group_label: str  # section heading; the catch-all group is always shown last
+    is_other: bool = False  # the item is in the catch-all group (taxonomy OTHER_GROUP)
 
 
 @dataclass(frozen=True)
@@ -41,9 +44,10 @@ class Issue:
     send_date: date  # local date
     label: str  # schedule.content_label(...)
     items: tuple[IssueItem, ...]  # selected, display order
-    topic_labels: tuple[str, ...]  # Taxonomy.summarize(subscriber.choices)
+    topic_labels: tuple[str, ...]  # Taxonomy.summarize(subscriber.choices), in the issue's language
     next_issue: date | None = None  # welcome only: schedule.next_send_date(cadence, send_date)
     admin_email: str | None = None  # empty weekly/monthly: the "write to <admin> to add topics" mailto
+    lang: str = "en"  # the subscriber's email language: en | he (Hebrew is laid out right-to-left)
 
 
 @dataclass(frozen=True)

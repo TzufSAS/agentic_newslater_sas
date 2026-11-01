@@ -41,7 +41,8 @@ source fails (shown as an alert in the digest) and the others still run.
 
 - **Record** (Firestore collection `subscribers`, one document per person, written by the subscription page):
   `email`, `topics` (group and/or sub-topic ids from `topics.yaml`; a group id means all its sub-topics),
-  `cadence` (`daily` | `weekly` | `monthly`), `created_at` (timestamp), `active` (boolean), and an optional
+  `cadence` (`daily` | `weekly` | `monthly`), `lang` (`he` | `en`, the language of the emails; a record
+  without it counts as English), `created_at` (timestamp), `active` (boolean), and an optional
   admin-only `profile_id`. `profile_id` is what the database, logs and `out/` use to name a person (default:
   `fb-` + a hash of the document id), so addresses never leave the email itself. A bad record is skipped with a
   line in the admin email; it never stops the others. Two records with the same email are one person (the oldest
@@ -303,13 +304,14 @@ All of this is done by hand in the Firebase console or in Actions; nothing needs
   It prints email addresses, so do not paste its output into tickets or chats.
 - **Add someone by hand**: in the console, `subscribers` > Add document (Auto-ID) with the fields
   `email` (string), `topics` (array of topic ids, see below), `cadence` (string: `daily`, `weekly`
-  or `monthly`), `created_at` (type **timestamp**, now) and `active` (**boolean** `true`; a missing
+  or `monthly`), `lang` (string: `he` or `en`, the email language; the page always writes it, a missing
+  one counts as English), `created_at` (type **timestamp**, now) and `active` (**boolean** `true`; a missing
   `active` makes the record invalid). Optional `profile_id` (lowercase letters, digits, `-`, `_`;
   unique): keeps that person's history under a name you choose, so someone who already has issues
   under it gets no new welcome. A brand-new person gets their welcome issue on the next send day. If
   the same person later signs up on the page too, the older record wins and the newer one is
   reported in the admin email.
-- **Change topics or cadence**: edit `topics` / `cadence` in the document. It takes effect at the
+- **Change topics, cadence or language**: edit `topics` / `cadence` / `lang` in the document. It takes effect at the
   next run.
 - **Give someone GitHub updates** (or take them away): add the string `github` to their `topics`
   array (or remove it). It adds GitHub commits on the subjects they already chose, so the array

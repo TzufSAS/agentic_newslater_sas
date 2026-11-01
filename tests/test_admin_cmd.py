@@ -68,6 +68,9 @@ def clock(monkeypatch):
     monkeypatch.setattr(cli, "utcnow", lambda: NOW)
 
 
+PID = COLUMNS.index("profile_id")
+
+
 def main(*args: str) -> int:
     return cli.main(["subscribers", *args])
 
@@ -133,6 +136,7 @@ def test_table_columns_and_order(db, capsys):
     got = by_profile(rows)
     assert [got[p]["email"] for p in ORDER] == [ADDRESSES[3], ADDRESSES[0], ADDRESSES[1], ADDRESSES[2]]
     assert [got[p]["cadence"] for p in ORDER] == ["daily", "daily", "weekly", "monthly"]
+    assert [got[p]["lang"] for p in ORDER] == ["en", "en", "en", "he"]  # no lang in the record = en
     assert [got[p]["since"] for p in ORDER] == ["2026-07-01", "2026-09-01", "2026-09-03", "2026-09-10"]
     assert got[DANA]["topics"] == "AI agents, Cloud providers"
     assert got[NOAM]["topics"] == "Viya releases & features, SAS language & coding"
@@ -165,8 +169,8 @@ def test_long_topics_are_shortened_in_the_table_only(db, capsys):
     assert topics.endswith("...") and len(topics) <= 50
     assert topics.startswith("SAS Retrieval Agent Manager (RAM)")
     main("--subscribers", SPEC, "--topics", str(TOPICS), "--format", "csv")
-    got = {r[3]: r for r in csv.reader(io.StringIO(capsys.readouterr().out))}
-    assert got[TZUF][2] == "SAS Retrieval Agent Manager (RAM), Agent frameworks & MCP"
+    got = {r[PID]: r for r in csv.reader(io.StringIO(capsys.readouterr().out))}
+    assert got[TZUF][COLUMNS.index("topics")] == "SAS Retrieval Agent Manager (RAM), Agent frameworks & MCP"
 
 
 def test_history_last_issue_sent_count_and_next(db, capsys):
@@ -285,8 +289,8 @@ def test_csv_output_parses_and_has_the_header(db, capsys):
     rows = list(csv.reader(io.StringIO(out)))
     assert rows[0] == list(COLUMNS)
     assert len(rows) == 5 and all(len(r) == len(COLUMNS) for r in rows)
-    got = {r[3]: dict(zip(COLUMNS, r, strict=True)) for r in rows[1:]}
-    assert [r[3] for r in rows[1:]] == ORDER
+    got = {r[PID]: dict(zip(COLUMNS, r, strict=True)) for r in rows[1:]}
+    assert [r[PID] for r in rows[1:]] == ORDER
     assert got[TZUF]["last issue"] == "daily 2026-10-20 sent" and got[TZUF]["sent"] == "3"
     assert got[NOAM]["email"] == "Noam.Levi@Example.org" and got[NOAM]["topics"].count(",") == 1
     assert got[RON]["next"] == WELCOME_NEXT and got[RON]["last issue"] == "—"

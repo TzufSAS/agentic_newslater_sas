@@ -117,6 +117,9 @@ def test_empty_uid_cannot_be_hashed():
 def test_subscriber_validates_cadence_and_timezone():
     with pytest.raises(ValueError, match="cadence"):
         _sub(cadence="hourly")
+    with pytest.raises(ValueError, match="lang must be one of en, he"):
+        Subscriber("p", "u", "a@example.com", frozenset({"alpha-one"}), ("alpha-one",), "daily",
+                   datetime(2026, 9, 1, tzinfo=UTC), lang="fr")
     with pytest.raises(ValueError, match="timezone"):
         _sub(created=datetime(2026, 9, 1))
 
@@ -149,6 +152,13 @@ def test_valid_record():
         cadence="daily",
         created_at=datetime(2026, 9, 1, 8, 0, tzinfo=UTC),
     )
+    assert sub.lang == "en"  # no lang in the record: English, as every record from before Hebrew
+
+
+@pytest.mark.parametrize("lang, expected", [("he", "he"), ("en", "en"), (None, "en"), (..., "en")])
+def test_lang(lang, expected):
+    sub, warnings = parse_record("u", _record(lang=lang), TAX)
+    assert (sub.lang, warnings) == (expected, [])
 
 
 def test_email_is_stripped_but_keeps_its_case():
@@ -201,6 +211,10 @@ MALFORMED = {
     "cadence unknown": (dict(cadence="hourly"), "cadence"),
     "cadence wrong case": (dict(cadence="Daily"), "cadence"),
     "cadence not a string": (dict(cadence=["daily"]), "cadence"),
+    "lang unknown": (dict(lang="fr"), "lang must be one of en, he"),
+    "lang wrong case": (dict(lang="HE"), "lang must be one of en, he"),
+    "lang blank": (dict(lang=""), "lang must be one of en, he"),
+    "lang not a string": (dict(lang=["he"]), "lang must be one of en, he"),
     "topics missing": (dict(topics=...), "topics is missing"),
     "topics empty": (dict(topics=[]), "topics is empty"),
     "topics a string": (dict(topics="alpha"), "topics must be a list"),
@@ -566,6 +580,8 @@ def test_file_subscribers_fixture(real):
     assert monthly.cadence == "monthly"
     assert monthly.email == "ron@example.com"  # surrounding spaces stripped
     assert monthly.topics == {"fraud-risk-compliance"}
+    assert monthly.lang == "he"
+    assert {s.lang for s in (override, daily, weekly)} == {"en"}  # no lang in the record
 
     assert all(s.profile_id != ADMIN_PROFILE_ID for s in result.subscribers)
     assert "example" not in repr(result)
@@ -633,3 +649,9 @@ def test_file_subscribers_one_bad_record_does_not_stop_the_others(tmp_path):
         "subscriber u3: created_at has no UTC offset",
     )
     assert result.error is None
+
+
+def test_a_bad_lang_is_a_record_problem():
+    result = parse_records([("he", _record(lang="he")), ("fr", _record(lang="fr", email="b@example.com"))], TAX)
+    assert [(s.uid, s.lang) for s in result.subscribers] == [("he", "he")]
+    assert result.problems == ("subscriber fr: lang must be one of en, he",)
