@@ -34,6 +34,7 @@ const TEXT = {
   hintNeedTopic: "בחרו לפחות נושא אחד",
   hintNeedOtherTopic: "בחרו לפחות נושא אחד נוסף",
   hintNeedCadence: "בחרו תדירות",
+  hintNeedLang: "בחרו שפה",
   hintOne: "נבחר נושא אחד",
   hintMany: (n) => `נבחרו ${n} נושאים`,
 };
@@ -43,6 +44,15 @@ const CADENCES = {
   weekly: { label: "שבועי", when: "כל יום ראשון בבוקר" },
   monthly: { label: "חודשי", when: "ביום ראשון הראשון בכל חודש" },
 };
+
+// The email language, stored as `lang`. The English text is an LTR island inside the RTL page.
+// A subscriber document without `lang` predates the choice and gets English.
+const LANGS = {
+  he: { label: "עברית", when: "התקציר בעברית, עם קישורים למקורות באנגלית" },
+  en: { label: "English", when: "Everything in English", ltr: true },
+};
+const DEFAULT_LANG = "he";
+const LEGACY_LANG = "en";
 
 // ---------------------------------------------------------------------------
 // Small DOM helpers
@@ -270,6 +280,25 @@ function renderCadence([value, info]) {
   );
 }
 
+function langText(info, text) {
+  return info.ltr ? h("bdi", { dir: "ltr", text }) : text;
+}
+
+function renderLang([value, info]) {
+  return h(
+    "label",
+    { class: "cadence cadence-plain" },
+    h("input", { type: "radio", name: "lang", value, class: "vh", checked: value === DEFAULT_LANG }),
+    h(
+      "span",
+      { class: "cadence-face" },
+      h("span", { class: "radio-mark", "aria-hidden": "true" }),
+      h("span", { class: "cadence-name" }, langText(info, info.label)),
+      h("span", { class: "cadence-when" }, langText(info, info.when)),
+    ),
+  );
+}
+
 function syncGroup(groupEl) {
   const filter = groupEl.querySelector(".filter-check");
   if (filter) {
@@ -308,6 +337,10 @@ function selectedCadence() {
   return document.querySelector('#cadences input[name="cadence"]:checked')?.value || "";
 }
 
+function selectedLang() {
+  return document.querySelector('#langs input[name="lang"]:checked')?.value || "";
+}
+
 // Subject sub-topics only: a source filter group does not count as a topic.
 function subjectCount() {
   return document.querySelectorAll("#groups .sub-check:checked").length;
@@ -317,16 +350,19 @@ function updateSubmitState() {
   const count = subjectCount();
   const filters = document.querySelectorAll("#groups .filter-check:checked").length;
   const cadence = selectedCadence();
+  const lang = selectedLang();
   const hint = $("action-hint");
   if (!count) hint.textContent = filters ? TEXT.hintNeedOtherTopic : TEXT.hintNeedTopic;
   else if (!cadence) hint.textContent = TEXT.hintNeedCadence;
+  else if (!lang) hint.textContent = TEXT.hintNeedLang;
   else hint.textContent = count === 1 ? TEXT.hintOne : TEXT.hintMany(count);
-  $("submit-btn").disabled = !(count && cadence) || $("subscribe-form").dataset.busy === "1";
+  $("submit-btn").disabled = !(count && cadence && lang) || $("subscribe-form").dataset.busy === "1";
 }
 
 function renderForm(topics) {
   $("groups").replaceChildren(...topics.groups.map(renderGroup));
   $("cadences").replaceChildren(...Object.entries(CADENCES).map(renderCadence));
+  $("langs").replaceChildren(...Object.entries(LANGS).map(renderLang));
   $("subscribe-form").dataset.busy = "0";
   updateSubmitState();
 }
@@ -370,6 +406,10 @@ function renderSummary(topics, record, { fresh }) {
         ]
       : []),
   );
+  const lang = LANGS[record.lang || LEGACY_LANG];
+  $("summary-lang").replaceChildren(
+    ...(lang ? [h("span", { class: "cadence-line-name" }, langText(lang, lang.label))] : []),
+  );
   $("summary-title").textContent = fresh ? TEXT.summaryNew : TEXT.summaryExisting;
 }
 
@@ -386,6 +426,7 @@ function wireFormEvents() {
     updateSubmitState();
   });
   $("cadences").addEventListener("change", updateSubmitState);
+  $("langs").addEventListener("change", updateSubmitState);
 }
 
 // ---------------------------------------------------------------------------
@@ -404,7 +445,7 @@ function sampleRecord(topics) {
   if (second) ids.push(...second.topics.slice(0, 2).map((t) => t.id));
   const filter = topics.groups.find((g) => g.filter);
   if (filter) ids.push(filter.id);
-  return { topics: ids, cadence: "weekly" };
+  return { topics: ids, cadence: "weekly", lang: DEFAULT_LANG };
 }
 
 async function startPreview(kind, topicsPromise) {
@@ -636,7 +677,8 @@ async function startApp(topicsPromise) {
     const user = auth.currentUser;
     const topicIds = selectedTopics();
     const cadence = selectedCadence();
-    if (!user || !subjectCount() || !cadence) return;
+    const lang = selectedLang();
+    if (!user || !subjectCount() || !cadence || !lang) return;
 
     const form = $("subscribe-form");
     form.dataset.busy = "1";
@@ -648,11 +690,12 @@ async function startApp(topicsPromise) {
         email: user.email,
         topics: topicIds,
         cadence,
+        lang,
         created_at: sdk.serverTimestamp(),
         active: true,
       });
       const topics = await topicsPromise;
-      renderSummary(topics, { topics: topicIds, cadence }, { fresh: true });
+      renderSummary(topics, { topics: topicIds, cadence, lang }, { fresh: true });
       setStatus(TEXT.registered, "success");
       show("summary", { focus: true });
     } catch (err) {

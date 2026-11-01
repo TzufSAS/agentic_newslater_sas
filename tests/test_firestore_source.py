@@ -331,6 +331,18 @@ def test_a_malformed_document_is_a_problem_and_the_others_load():
     assert_clean(" ".join(result.problems))
 
 
+def test_lang_is_read_and_a_document_without_it_is_english():
+    session = FakeSession(page(
+        doc("uidHe", extra={"lang": {"stringValue": "he"}}),
+        doc("uidOld", email=OTHER_EMAIL, created="2026-09-02T08:00:00Z"),  # from before Hebrew: no lang
+        doc("uidNull", email="n@example.com", created="2026-09-03T08:00:00Z", extra={"lang": {"nullValue": None}}),
+        doc("badLang", email="c@example.com", extra={"lang": {"stringValue": "fr"}}),
+    ))
+    result = source(session).load(TAXONOMY)
+    assert [(s.uid, s.lang) for s in result.subscribers] == [("uidHe", "he"), ("uidOld", "en"), ("uidNull", "en")]
+    assert result.problems == ("subscriber badLang: lang must be one of en, he",)
+
+
 def test_an_inactive_document_is_skipped_silently():
     session = FakeSession(page(doc("gone", email=OTHER_EMAIL, active=False), doc("uidA")))
     result = source(session).load(TAXONOMY)

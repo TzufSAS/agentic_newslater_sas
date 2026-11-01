@@ -4,7 +4,10 @@ A subscriber record is the document the subscription page writes (a Firestore do
 Firebase Auth uid)::
 
     {email, topics: [group and/or sub-topic ids], cadence: daily|weekly|monthly,
-     created_at, active, profile_id?}
+     lang?: en|he, created_at, active, profile_id?}
+
+``lang`` is the language of the subscriber's emails; a record without it (every record from
+before Hebrew emails) is English.
 
 ``topics`` may also hold source filter group ids (e.g. ``github``, see digest/topics.py): they
 let a gated source's items through (``Subscriber.sources``) but choose no subject, so a record
@@ -37,6 +40,7 @@ from digest.send import _ADDRESS
 from digest.topics import Taxonomy
 
 ADMIN_PROFILE_ID = "_admin"  # reserved for the admin email's send rows; no subscriber may use it
+LANGS = ("en", "he")  # email languages; a record without ``lang`` is "en"
 HASHED_PREFIX = "fb-"
 
 _MAX_SHOWN_IDS = 5
@@ -56,12 +60,15 @@ class Subscriber:
     # {"gh-sassoftware"} for one who chose `github`. Items of a gated source not in here are
     # never picked for them (select.pick).
     sources: frozenset[str] = frozenset()
+    lang: str = "en"  # email language, one of LANGS
 
     def __post_init__(self) -> None:
         if not isinstance(self.profile_id, str) or not _PROFILE_ID.fullmatch(self.profile_id):
             raise ValueError("profile_id must match ^[a-z0-9][a-z0-9_-]*$ (and so can never be the reserved admin id)")
         if self.cadence not in CADENCES:
             raise ValueError(f"cadence must be one of {', '.join(CADENCES)}")
+        if self.lang not in LANGS:
+            raise ValueError(f"lang must be one of {', '.join(LANGS)}")
         if not isinstance(self.created_at, datetime) or self.created_at.utcoffset() is None:
             raise ValueError("created_at must be a timezone-aware datetime")
         if isinstance(self.sources, str):  # a lone source id, not a set of one-letter ids
@@ -139,8 +146,9 @@ def parse_record(
     malformed: not a mapping, ``active`` missing or not a bool, bad or missing email (same check
     as ``digest.send``), no known topic at all, known topics that select no sub-topic (only
     source filter groups such as ``github``: "no subject topics chosen"), cadence not in
-    ``CADENCES``, ``created_at`` not a timezone-aware datetime or an ISO-8601 string with an
-    offset, or a ``profile_id`` override that doesn't match ``^[a-z0-9][a-z0-9_-]*$``.
+    ``CADENCES``, ``lang`` present but not in ``LANGS`` (missing or null is "en"),
+    ``created_at`` not a timezone-aware datetime or an ISO-8601 string with an offset, or a
+    ``profile_id`` override that doesn't match ``^[a-z0-9][a-z0-9_-]*$``.
     """
     if not isinstance(uid, str) or not uid.strip():
         raise ValueError("record id (uid) is empty")
@@ -163,6 +171,12 @@ def parse_record(
     cadence = data.get("cadence")
     if not isinstance(cadence, str) or cadence not in CADENCES:
         raise ValueError(f"cadence must be one of {', '.join(CADENCES)}")
+
+    lang = data.get("lang")
+    if lang is None:
+        lang = "en"
+    elif not isinstance(lang, str) or lang not in LANGS:
+        raise ValueError(f"lang must be one of {', '.join(LANGS)}")
 
     created_at = _parse_created_at(data.get("created_at"))
 
@@ -204,6 +218,7 @@ def parse_record(
         cadence=cadence,
         created_at=created_at,
         sources=taxonomy.included_sources(choices),
+        lang=lang,
     )
     return subscriber, warnings
 

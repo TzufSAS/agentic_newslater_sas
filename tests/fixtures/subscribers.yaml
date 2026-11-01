@@ -1,5 +1,6 @@
 # Subscriber records in the shape the subscription page writes to Firestore (see
 # digest/subscribers.py). Topic ids are those of the real topics.yaml. Addresses are fake.
+# `lang` (en | he) is the email language; a record without it (as most here) is English.
 subscribers:
   uid-daily-1:
     email: dana@example.com
@@ -19,6 +20,7 @@ subscribers:
     email: " ron@example.com "  # surrounding spaces are stripped
     topics: [fraud-risk-compliance]
     cadence: monthly
+    lang: he  # Hebrew emails
     created_at: 2026-09-10T12:00:00Z
     active: true
 

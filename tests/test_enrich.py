@@ -71,12 +71,13 @@ def run(items, client, taxonomy=TAXONOMY, **kw):
     return enrich(items, taxonomy, client=client, **kw)
 
 
-def result(id_, scores=None, group="ai-agents", description="A description.", reason="A reason."):
-    """One answer entry; ``scores`` is {sub-topic: score} or a raw list sent as is."""
+def result(id_, scores=None, group="ai-agents", description="A description.", reason="A reason.", **hebrew):
+    """One answer entry; ``scores`` is {sub-topic: score} or a raw list sent as is. Hebrew
+    fields (description_he=, reason_he=) only when given."""
     scores = {"agent-frameworks": 2} if scores is None else scores
     if isinstance(scores, dict):
         scores = [{"topic": t, "score": s} for t, s in scores.items()]
-    return {"id": id_, "description": description, "scores": scores, "group": group, "reason": reason}
+    return {"id": id_, "description": description, "scores": scores, "group": group, "reason": reason, **hebrew}
 
 
 def fixed(scores: dict[str, int], group: str = "ai-agents"):
@@ -115,7 +116,9 @@ def test_schema_uses_only_supported_keywords():
             assert set(node["required"]) == set(node["properties"]), path
     assert objects == 3  # top level, entry, score
     entry = schema["properties"]["results"]["items"]["properties"]
-    assert list(entry) == ["id", "description", "scores", "group", "reason"]  # generation order
+    # generation order: each Hebrew text right after its English one
+    assert list(entry) == ["id", "description", "description_he", "scores", "group", "reason", "reason_he"]
+    assert entry["description_he"] == entry["reason_he"] == {"type": "string"}
     assert entry["id"]["enum"] == ["i1", "i2"]
     assert entry["group"]["enum"] == ["ai-agents", "ml", "other"]
     score = entry["scores"]["items"]["properties"]
@@ -181,7 +184,7 @@ def test_request_shape_and_untrusted_snippet_stays_encoded():
     assert kwargs["output_config"]["effort"] == "low"
     assert kwargs["output_config"]["format"]["type"] == "json_schema"
     assert [m["role"] for m in kwargs["messages"]] == ["user"]
-    assert kwargs["max_tokens"] == 4000 + 300 * 2
+    assert kwargs["max_tokens"] == 4000 + 550 * 2
 
     user = kwargs["messages"][0]["content"]
     start, end = user.index("<items>"), user.index("</items>")
@@ -196,6 +199,7 @@ def test_request_shape_and_untrusted_snippet_stays_encoded():
     assert user.startswith(f"<guidance>\n{GUIDANCE}\n</guidance>\n")  # guidance stripped
     assert "Return each of the 2 ids" in user[end:]
     assert '"scores"' in user[end:] and '"group"' in user[end:]
+    assert '"description_he"' in user[end:] and '"reason_he"' in user[end:]
 
     # the payload decodes back to the original strings
     payload = request_items(kwargs)
@@ -237,6 +241,9 @@ def test_system_prompt_is_the_shared_one_and_independent_of_the_taxonomy():
     assert "<guidance>" in SYSTEM_PROMPT and "<topics>" in SYSTEM_PROMPT
     assert "<profile>" not in SYSTEM_PROMPT and "{" not in SYSTEM_PROMPT
     assert SYSTEM_PROMPT != en.LEGACY_SYSTEM_PROMPT and en.USER_TEMPLATE != en.LEGACY_USER_TEMPLATE
+    # the Hebrew versions: natural Hebrew, product names in English, the title never translated
+    assert "<hebrew_rules>" in SYSTEM_PROMPT and '"description_he"' in SYSTEM_PROMPT
+    assert "SAS Viya" in SYSTEM_PROMPT and "PROC" in SYSTEM_PROMPT and "title" in SYSTEM_PROMPT
 
 
 def test_legacy_prompts_are_frozen():
@@ -265,7 +272,8 @@ def test_enrich_sends_one_call_with_model_and_returns_results():
     assert r.ok and r.unenriched == [] and r.errors == []
     a, b = r.items[URL1], r.items[URL2]
     assert a == ItemEnrichment(url=URL1, description="About Title 1.", group="ai-agents", reason="Why Title 1",
-                               scores={"sas-ram": 1, "agent-frameworks": 3}, model="claude-haiku-5-5")
+                               scores={"sas-ram": 1, "agent-frameworks": 3}, model="claude-haiku-5-5",
+                               description_he="על Title 1.", reason_he="למה Title 1")
     assert list(a.scores) == ["sas-ram", "agent-frameworks"]  # taxonomy order, not answer order
     assert (b.group, dict(b.scores)) == ("ml", {"mlops": 2})
     call = r.calls[0]
@@ -286,11 +294,11 @@ def test_large_batches_are_chunked(caplog):
     client = FakeClient(fixed({"mlops": 1}, "ml"))
     with caplog.at_level(logging.INFO):
         r = run([item(n) for n in range(130)], client)
-    assert [len(request_items(c)) for c in client.calls] == [60, 60, 10]
+    assert [len(request_items(c)) for c in client.calls] == [40, 40, 40, 10]
     assert all(c["max_tokens"] <= 32000 for c in client.calls)
-    assert client.calls[0]["max_tokens"] == 4000 + 300 * 60
+    assert client.calls[0]["max_tokens"] == 4000 + 550 * 40  # a full chunk stays under the cap
     assert len(r.items) == 130 and r.ok
-    assert "splitting into 3 calls" in caplog.text
+    assert "splitting into 4 calls" in caplog.text
 
 
 # ---------------------------------------------------------------- validation
@@ -312,6 +320,34 @@ def test_validation_normalises_fields(caplog):
     assert "\n" not in a.description and len(a.description) <= 400
     assert len(b.reason) <= 200 and b.reason.endswith("…")
     assert r.ok
+
+
+def test_hebrew_fields_are_cleaned_and_limited_like_the_english():
+    payload = {"results": [
+        result("i1", description_he="פוסט   על\nSAS Viya ו-Python", reason_he="שורה\n\n אחת"),
+        result("i2", description_he="א" * 600, reason_he="ב" * 500),
+        result("i3", description_he="", reason_he="   "),  # empty: fine, emails fall back to English
+        result("i4"),  # no Hebrew at all (an older answer shape): fine too
+    ]}
+    r = run([item(n) for n in range(1, 5)], FakeClient(text_resp(payload)))
+    assert r.ok
+    one, two, three, four = (r.items[f"https://example.com/{n}"] for n in range(1, 5))
+    assert (one.description_he, one.reason_he) == ("פוסט על SAS Viya ו-Python", "שורה אחת")
+    assert len(two.description_he) <= 400 and two.description_he.endswith("…")
+    assert len(two.reason_he) <= 200 and two.reason_he.endswith("…")
+    assert (three.description_he, three.reason_he) == ("", "")
+    assert (four.description_he, four.reason_he) == ("", "")
+    assert four.description == "A description."  # the English is unaffected
+
+
+def test_a_mistyped_hebrew_field_is_missing_but_the_entry_is_kept(caplog):
+    payload = {"results": [result("i1", description_he=5, reason_he="סיבה"), result("i2", reason_he=None)]}
+    with caplog.at_level(logging.WARNING):
+        r = run([item(1), item(2)], FakeClient(text_resp(payload)))
+    assert r.ok
+    assert (r.items[URL1].description_he, r.items[URL1].reason_he) == ("", "סיבה")
+    assert (r.items[URL2].description, r.items[URL2].reason_he) == ("A description.", "")
+    assert "Hebrew text that is not a string (int)" in caplog.text
 
 
 def test_unknown_duplicate_and_missing_ids(caplog):
