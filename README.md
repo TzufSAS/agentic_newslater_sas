@@ -42,8 +42,9 @@ source fails (shown as an alert in the digest) and the others still run.
 - **Record** (Firestore collection `subscribers`, one document per person, written by the subscription page):
   `email`, `topics` (group and/or sub-topic ids from `topics.yaml`; a group id means all its sub-topics),
   `cadence` (`daily` | `weekly` | `monthly`), `lang` (`he` | `en`, the language of the emails; a record
-  without it counts as English), `created_at` (timestamp), `active` (boolean), and an optional
-  admin-only `profile_id`. `profile_id` is what the database, logs and `out/` use to name a person (default:
+  without it counts as English), `created_at` (timestamp), `active` (boolean), `updated_at` (timestamp,
+  set whenever the subscriber edits, cancels or resubscribes on the page), and an optional admin-only
+  `profile_id`. `profile_id` is what the database, logs and `out/` use to name a person (default:
   `fb-` + a hash of the document id), so addresses never leave the email itself. A bad record is skipped with a
   line in the admin email; it never stops the others. Two records with the same email are one person (the oldest
   wins).
@@ -292,6 +293,11 @@ single-recipient code refuses to open. To go back:
 ## Admin runbook
 
 All of this is done by hand in the Firebase console or in Actions; nothing needs a deploy.
+Subscribers can change their own topics, cadence and language, cancel and resubscribe on the
+subscription page (after signing in); the console steps below still work for anyone. The page only
+reaches the document it created (id = the person's sign-in uid), not one added by hand under an
+Auto-ID, and the rules refuse any change from the page while the document holds a topic id that is
+not in `topics.yaml` or an invalid cadence or language, so fix such a document in the console.
 
 - **See the subscribers**: [Firestore console, `subscribers`](https://console.firebase.google.com/project/sas-digest-subscribe-699ec/firestore/databases/-default-/data/~2Fsubscribers).
   For a table with each person's cadence, topics, profile id, sign-up date and last issue, run
@@ -311,14 +317,17 @@ All of this is done by hand in the Firebase console or in Actions; nothing needs
   under it gets no new welcome. A brand-new person gets their welcome issue on the next send day. If
   the same person later signs up on the page too, the older record wins and the newer one is
   reported in the admin email.
-- **Change topics, cadence or language**: edit `topics` / `cadence` / `lang` in the document. It takes effect at the
-  next run.
+- **Change topics, cadence or language**: the subscriber can do it on the page ("Edit"); or edit
+  `topics` / `cadence` / `lang` in the document. It takes effect at the next run. A save on the page
+  stores only the ids the page shows, so retired or unknown ids in `topics` are dropped then.
 - **Give someone GitHub updates** (or take them away): add the string `github` to their `topics`
   array (or remove it). It adds GitHub commits on the subjects they already chose, so the array
   must still hold at least one other topic id; a record with only `github` is skipped with a line
   in the admin email. Their footer then lists "GitHub code updates".
-- **Unsubscribe**: set `active` to `false` (the record and the person's history stay), or delete
-  the document.
+- **Unsubscribe**: the subscriber can cancel on the page, which sets `active` to `false`; the page
+  then offers to resubscribe (`active` back to `true`, same choices). Or set `active` to `false` in the
+  console (the record and the person's history stay), or delete the document. The page cannot
+  delete a document.
 - **Topic ids**: the `id:` values in [`topics.yaml`](topics.yaml). A group id subscribes to all of its
   sub-topics: `ai-agents`, `viya-releases`, `viya-integrations`, `customer-use-cases`, `ml-mlops`,
   `sas-programming`, `viya-admin`, `learning-events`. `github` is not a subject but the GitHub

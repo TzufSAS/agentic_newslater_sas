@@ -123,9 +123,11 @@ def test_rules_need_one_id_besides_the_source_filters(taxonomy):
     assert set(_rules_ids(rules, "filterTopicIds")) <= set(_rules_allowed_ids(rules))
     clause = "&& sub.topics.toSet().difference(filterTopicIds().toSet()).size() >= 1"
     assert rules.count(clause) == 1
-    body = rules[rules.index("function isValidNewSubscription"):]
+    body = rules[rules.index("function hasValidChoices"):]
     body = body[: body.index("}")]
     assert body.index("hasOnly(allowedTopicIds())") < body.index(clause)  # after the list checks
+    # One set of checks for the page's create and its updates (edit, cancel, resubscribe).
+    assert "&& hasValidChoices(sub)" in rules and "|| hasValidChoices(after))" in rules
 
 
 def _tiny(groups, retired=None) -> Taxonomy:

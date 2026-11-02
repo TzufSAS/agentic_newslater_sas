@@ -13,6 +13,7 @@ import {
   Timestamp,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -46,6 +47,17 @@ const KEYS = ['email', 'topics', 'cadence', 'lang', 'created_at', 'active'];
 const SUBJECTS = TOPICS.groups.filter((g) => g.filter !== true);
 const GROUP_ID = SUBJECTS[0].id;
 const TOPIC_ID = SUBJECTS[1].topics[0].id;
+
+// Tokens that are not a verified company user (create, update).
+const badTokens = {
+  'another domain': { email: 'alice@example.com' },
+  'look-alike: company domain followed by another': { email: `alice@${DOMAIN}.evil.com` },
+  'look-alike: company domain as a suffix of another label': { email: `alice@not${DOMAIN}` },
+  'a subdomain of the company domain': { email: `alice@mail.${DOMAIN}` },
+  'the company domain in the local part': { email: `${DOMAIN}@example.com` },
+  'an unverified company address': { email_verified: false },
+  'no email_verified claim': { email_verified: undefined },
+};
 
 let env;
 
@@ -155,15 +167,6 @@ describe('firestore.rules', () => {
     });
 
     // Identity: the document is otherwise valid (its email equals the token's).
-    const badTokens = {
-      'another domain': { email: 'alice@example.com' },
-      'look-alike: company domain followed by another': { email: `alice@${DOMAIN}.evil.com` },
-      'look-alike: company domain as a suffix of another label': { email: `alice@not${DOMAIN}` },
-      'a subdomain of the company domain': { email: `alice@mail.${DOMAIN}` },
-      'the company domain in the local part': { email: `${DOMAIN}@example.com` },
-      'an unverified company address': { email_verified: false },
-      'no email_verified claim': { email_verified: undefined },
-    };
     for (const [name, token] of Object.entries(badTokens)) {
       test(`denied: ${name}`, async () => {
         const email = token.email ?? ALICE_EMAIL;
@@ -264,14 +267,208 @@ describe('firestore.rules', () => {
     });
   });
 
-  describe('update and delete', () => {
-    test('denied: updating own document', async () => {
-      await assertSucceeds(setDoc(subscriberRef(userDb()), subscription()));
-      await assertFails(updateDoc(subscriberRef(userDb()), { cadence: 'daily' }));
+  describe('update', () => {
+    /** A change as the page writes it: ``changes`` plus the server's updated_at. */
+    const change = (changes = {}) => ({ ...changes, updated_at: serverTimestamp() });
+    const update = (changes, db = userDb()) => updateDoc(subscriberRef(db), changes);
+
+    /** A document from before the language choice: no lang (it means English). */
+    const legacy = (changes = {}) => ({ ...without('lang'), ...changes });
+
+    test('the edit: topics, cadence and lang together; email and created_at stay', async () => {
+      await seed(ALICE);
+      await assertSucceeds(update(change({ topics: [TOPIC_ID], cadence: 'daily', lang: 'en' })));
+      const snap = await getDoc(subscriberRef(userDb()));
+      assert.deepEqual(snap.data().topics, [TOPIC_ID]);
+      assert.equal(snap.data().cadence, 'daily');
+      assert.equal(snap.data().lang, 'en');
+      assert.equal(snap.data().email, ALICE_EMAIL);
+      assert.ok(snap.data().created_at);
+      assert.ok(snap.data().updated_at);
     });
 
+    for (const cadence of ['daily', 'weekly', 'monthly']) {
+      test(`cadence ${cadence} is allowed`, async () => {
+        await seed(ALICE);
+        await assertSucceeds(update(change({ cadence })));
+      });
+    }
+
+    for (const lang of ['he', 'en']) {
+      test(`lang ${lang} is allowed`, async () => {
+        await seed(ALICE);
+        await assertSucceeds(update(change({ lang })));
+      });
+    }
+
+    test('a save that changes nothing but updated_at is allowed', async () => {
+      await seed(ALICE);
+      await assertSucceeds(update(change({ topics: [GROUP_ID, TOPIC_ID], cadence: 'weekly', lang: 'he' })));
+    });
+
+    test('every allowed id at once (up to 40) is allowed', async () => {
+      await seed(ALICE);
+      await assertSucceeds(update(change({ topics: ALLOWED.slice(0, 40) })));
+    });
+
+    for (const filterId of FILTER_IDS) {
+      test(`the source filter ${filterId} next to a sub-topic is allowed`, async () => {
+        await seed(ALICE);
+        await assertSucceeds(update(change({ topics: [filterId, TOPIC_ID] })));
+      });
+    }
+
+    test('cancel: active false; the choices stay', async () => {
+      await seed(ALICE);
+      await assertSucceeds(update(change({ active: false })));
+      const snap = await getDoc(subscriberRef(userDb()));
+      assert.equal(snap.data().active, false);
+      assert.deepEqual(snap.data().topics, [GROUP_ID, TOPIC_ID]);
+    });
+
+    test('resubscribe: active true again', async () => {
+      await seed(ALICE, subscription({ active: false }));
+      await assertSucceeds(update(change({ active: true })));
+    });
+
+    test('an edit of a cancelled document is allowed', async () => {
+      await seed(ALICE, subscription({ active: false }));
+      await assertSucceeds(update(change({ cadence: 'daily' })));
+    });
+
+    test('cancel and resubscribe a document without lang', async () => {
+      await seed(ALICE, legacy());
+      await assertSucceeds(update(change({ active: false })));
+      await assertSucceeds(update(change({ active: true })));
+    });
+
+    test('the edit of a document without lang adds one', async () => {
+      await seed(ALICE, legacy());
+      await assertSucceeds(update(change({ cadence: 'daily', lang: 'he' })));
+    });
+
+    test('cancel is allowed even when the admin left choices the page would not write', async () => {
+      await seed(ALICE, subscription({ topics: ['no-such-topic'], cadence: 'hourly' }));
+      await assertSucceeds(update(change({ active: false })));
+    });
+
+    test('denied: resubscribe while the choices are invalid', async () => {
+      await seed(ALICE, subscription({ topics: ['no-such-topic'], active: false }));
+      await assertFails(update(change({ active: true })));
+    });
+
+    test('an admin-added field (profile_id) is kept through an edit and a cancel', async () => {
+      await seed(ALICE, subscription({ profile_id: 'alice' }));
+      await assertSucceeds(update(change({ topics: [TOPIC_ID] })));
+      await assertSucceeds(update(change({ active: false })));
+      const snap = await getDoc(subscriberRef(userDb()));
+      assert.equal(snap.data().profile_id, 'alice');
+    });
+
+    test('an update after an earlier one (updated_at already set) is allowed', async () => {
+      await seed(ALICE);
+      await assertSucceeds(update(change({ active: false })));
+      await assertSucceeds(update(change({ active: true })));
+    });
+
+    test('denied: no updated_at', async () => {
+      await seed(ALICE);
+      await assertFails(update({ cadence: 'daily' }));
+    });
+
+    test('denied: no updated_at on a cancel', async () => {
+      await seed(ALICE);
+      await assertFails(update({ active: false }));
+    });
+
+    // Each is otherwise a valid change: updated_at is the server's timestamp unless named.
+    const badChanges = {
+      'updated_at is a client timestamp': { cadence: 'daily', updated_at: Timestamp.now() },
+      'updated_at is in the past': {
+        cadence: 'daily',
+        updated_at: Timestamp.fromDate(new Date('2020-01-01T00:00:00Z')),
+      },
+      'changing email': change({ email: `bob@${DOMAIN}` }),
+      'changing email only in case': change({ email: ALICE_EMAIL.toUpperCase() }),
+      'changing created_at': change({ created_at: serverTimestamp() }),
+      'removing created_at': change({ created_at: deleteField() }),
+      'adding profile_id': change({ profile_id: 'alice' }),
+      'adding an unknown field': change({ note: 'hello' }),
+      'removing lang': change({ lang: deleteField() }),
+      'removing topics': change({ topics: deleteField() }),
+      'removing cadence': change({ cadence: deleteField() }),
+      'removing active': change({ active: deleteField() }),
+      'no topics': change({ topics: [] }),
+      '41 topics': change({ topics: Array.from({ length: 41 }, (_, i) => ALLOWED[i % ALLOWED.length]) }),
+      'an unknown topic id': change({ topics: [GROUP_ID, 'not-a-topic'] }),
+      'the non-subscribable group other': change({ topics: ['other'] }),
+      'duplicate ids': change({ topics: [TOPIC_ID, TOPIC_ID] }),
+      'topics is a string, not a list': change({ topics: TOPIC_ID }),
+      'a topic that is not a string': change({ topics: [1] }),
+      ...Object.fromEntries(FILTER_IDS.map((id) => [`the source filter ${id} alone`, change({ topics: [id] })])),
+      'unknown cadence': change({ cadence: 'hourly' }),
+      'cadence with different case': change({ cadence: 'Weekly' }),
+      'unknown lang': change({ lang: 'fr' }),
+      'lang with different case': change({ lang: 'HE' }),
+      'lang is not a string': change({ lang: 1 }),
+      'lang is null': change({ lang: null }),
+      'active is the string "false"': change({ active: 'false' }),
+      'active is null': change({ active: null }),
+    };
+    for (const [name, data] of Object.entries(badChanges)) {
+      test(`denied: ${name}`, async () => {
+        await seed(ALICE);
+        await assertFails(update(data));
+      });
+    }
+
+    test('denied: changing profile_id', async () => {
+      await seed(ALICE, subscription({ profile_id: 'alice' }));
+      await assertFails(update(change({ profile_id: 'someone-else' })));
+    });
+
+    test('denied: removing profile_id', async () => {
+      await seed(ALICE, subscription({ profile_id: 'alice' }));
+      await assertFails(update(change({ profile_id: deleteField() })));
+    });
+
+    test('denied: an unknown lang on a document without lang', async () => {
+      await seed(ALICE, legacy());
+      await assertFails(update(change({ lang: 'fr' })));
+    });
+
+    test('denied: replacing the whole document (setDoc) with valid choices', async () => {
+      await seed(ALICE);
+      const data = { ...subscription({ cadence: 'daily' }), updated_at: serverTimestamp() };
+      await assertFails(setDoc(subscriberRef(userDb()), data));
+    });
+
+    test("denied: someone else's document (uid mismatch)", async () => {
+      await seed(BOB, subscription({ email: `bob@${DOMAIN}` }));
+      await assertFails(updateDoc(subscriberRef(userDb(), BOB), change({ active: false })));
+    });
+
+    for (const [name, token] of Object.entries(badTokens)) {
+      test(`denied: own document, ${name}`, async () => {
+        await seed(ALICE);
+        await assertFails(update(change({ active: false }), userDb(ALICE, token)));
+      });
+    }
+
+    test('denied: unauthenticated', async () => {
+      await seed(ALICE);
+      await assertFails(update(change({ active: false }), env.unauthenticatedContext().firestore()));
+    });
+  });
+
+  describe('delete', () => {
     test('denied: deleting own document', async () => {
-      await assertSucceeds(setDoc(subscriberRef(userDb()), subscription()));
+      await seed(ALICE);
+      await assertFails(deleteDoc(subscriberRef(userDb())));
+    });
+
+    test('denied: deleting own cancelled document', async () => {
+      await seed(ALICE, subscription({ active: false }));
       await assertFails(deleteDoc(subscriberRef(userDb())));
     });
   });

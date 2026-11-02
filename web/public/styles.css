@@ -339,6 +339,17 @@ h1 {
   border-color: var(--blue);
 }
 
+/* Destructive but calm: outlined in the error colour, tinted only on hover. */
+.btn-danger {
+  background: transparent;
+  border-color: var(--err);
+  color: var(--err-ink);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: var(--err-bg);
+}
+
 .btn:disabled {
   background: var(--disabled-bg);
   border-color: transparent;
@@ -379,6 +390,21 @@ h1 {
 
 .linklike:hover {
   color: var(--blue-deep);
+}
+
+/* A secondary action next to a button (e.g. cancelling the subscription next to editing it). */
+.linklike-quiet {
+  color: var(--ink-soft);
+  font-weight: 400;
+}
+
+.linklike-quiet:hover {
+  color: var(--ink);
+}
+
+.linklike:disabled {
+  color: var(--disabled-ink);
+  cursor: not-allowed;
 }
 
 /* ---------- Subscription form ---------- */
@@ -783,7 +809,7 @@ h1 {
   line-height: 1.4;
 }
 
-/* ---------- Read-only summary ---------- */
+/* ---------- Summary ---------- */
 
 .summary-block + .summary-block {
   margin-block-start: 24px;
@@ -795,6 +821,12 @@ h1 {
   font-size: 1rem;
   font-weight: 600;
   color: var(--ink-soft);
+}
+
+.summary-actions {
+  margin-block-start: 28px;
+  padding-block-start: 24px;
+  border-block-start: 1px solid var(--line);
 }
 
 .pills {

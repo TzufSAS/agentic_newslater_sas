@@ -25,8 +25,13 @@ const TEXT = {
   generic: "משהו השתבש. אפשר לנסות שוב בעוד רגע.",
   network: "אין חיבור לרשת. כדאי לבדוק את החיבור ולנסות שוב.",
   tooMany: "בוצעו יותר מדי ניסיונות. כדאי לנסות שוב בעוד כמה דקות.",
+  saved: "השינויים נשמרו. הם יחולו מהעדכון הבא.",
+  resubscribed: "ההרשמה חודשה. העדכונים יגיעו שוב לפי התדירות שבחרתם.",
   previewOnly: "מצב תצוגה בלבד — לא נשמר",
   submit: "הרשמה",
+  save: "שמירת השינויים",
+  formTitleNew: "הרשמה לעדכונים",
+  formTitleEdit: "עריכת ההרשמה",
   wholeGroupNote: "כולל נושאים שיתווספו בעתיד",
   wholeGroupPill: "כל הקבוצה",
   summaryExisting: "כבר נרשמת לעדכונים",
@@ -82,8 +87,10 @@ function show(name, { focus = false } = {}) {
   const target = {
     email: $("email"),
     confirm: $("confirm-email"),
-    form: document.querySelector('[data-view="form"] h2'),
+    form: $("form-title"),
     summary: $("summary-title"),
+    cancel: $("cancel-title"),
+    cancelled: $("cancelled-title"),
   }[name];
   target?.focus({ preventScroll: true });
 }
@@ -163,7 +170,7 @@ function friendlyError(err) {
 }
 
 // ---------------------------------------------------------------------------
-// Topics: the form, and the read-only summary
+// Topics: the form (new or edit), and the summary
 // ---------------------------------------------------------------------------
 
 // A group is either a subject (sub-topics as chips) or a source filter ("filter": true, no
@@ -359,14 +366,44 @@ function updateSubmitState() {
   $("submit-btn").disabled = !(count && cadence && lang) || $("subscribe-form").dataset.busy === "1";
 }
 
-function renderForm(topics) {
+// Ticks the form to match a stored record: a group id ticks the whole group (or the source filter),
+// a sub-topic id its chip. Ids the form does not show (retired or unknown) are left out, so saving
+// drops them. A record without `lang` predates the choice and shows English.
+function fillForm(record) {
+  const ids = new Set(record.topics || []);
+  for (const groupEl of document.querySelectorAll("#groups .group")) {
+    const whole = ids.has(groupEl.dataset.group);
+    for (const box of groupEl.querySelectorAll(".filter-check, .sub-check")) {
+      box.checked = whole || ids.has(box.value);
+    }
+    syncGroup(groupEl);
+  }
+  const lang = record.lang || LEGACY_LANG;
+  for (const radio of document.querySelectorAll('#cadences input[name="cadence"]')) {
+    radio.checked = radio.value === record.cadence;
+  }
+  for (const radio of document.querySelectorAll('#langs input[name="lang"]')) {
+    radio.checked = radio.value === lang;
+  }
+}
+
+// An empty form for a new subscriber, or, given their record, the form filled in to edit it
+// (a "save" button and a way back to the summary).
+function renderForm(topics, record = null) {
   $("groups").replaceChildren(...topics.groups.map(renderGroup));
   $("cadences").replaceChildren(...Object.entries(CADENCES).map(renderCadence));
   $("langs").replaceChildren(...Object.entries(LANGS).map(renderLang));
-  $("subscribe-form").dataset.busy = "0";
+  if (record) fillForm(record);
+  const form = $("subscribe-form");
+  form.dataset.mode = record ? "edit" : "create";
+  form.dataset.busy = "0";
+  $("form-title").textContent = record ? TEXT.formTitleEdit : TEXT.formTitleNew;
+  $("submit-btn").textContent = record ? TEXT.save : TEXT.submit;
+  $("form-back").hidden = !record;
   updateSubmitState();
 }
 
+// fresh: the record was just written on this page (signed up, saved or resubscribed).
 function renderSummary(topics, record, { fresh }) {
   const wholeGroups = new Map(topics.groups.map((g) => [g.id, g]));
   const subTopics = new Map(topics.groups.flatMap((g) => g.topics.map((t) => [t.id, t])));
@@ -430,13 +467,20 @@ function wireFormEvents() {
 }
 
 // ---------------------------------------------------------------------------
-// Preview mode (#preview-form / #preview-summary): no Firebase, no SDK, nothing saved
+// Preview mode (#preview-form, #preview-summary, #preview-edit, #preview-cancel,
+// #preview-cancelled): no Firebase, no SDK, nothing saved
 // ---------------------------------------------------------------------------
 
+const PREVIEWS = {
+  "#preview-form": "form",
+  "#preview-summary": "summary",
+  "#preview-edit": "edit",
+  "#preview-cancel": "cancel",
+  "#preview-cancelled": "cancelled",
+};
+
 function previewKind() {
-  if (location.hash === "#preview-form") return "form";
-  if (location.hash === "#preview-summary") return "summary";
-  return "";
+  return PREVIEWS[location.hash] || "";
 }
 
 function sampleRecord(topics) {
@@ -460,22 +504,40 @@ async function startPreview(kind, topicsPromise) {
     show("fatal");
     return;
   }
+  // Anything that would save only says so; the other buttons move between the previews.
+  const previewOnly = (event) => {
+    event.preventDefault();
+    setStatus(TEXT.previewOnly, "info");
+  };
+  const goTo = (hash) => () => {
+    location.hash = hash;
+  };
+  $("subscribe-form").addEventListener("submit", previewOnly);
+  $("cancel-confirm").addEventListener("click", previewOnly);
+  $("resubscribe").addEventListener("click", previewOnly);
+  $("edit-sub").addEventListener("click", goTo("#preview-edit"));
+  $("cancel-sub").addEventListener("click", goTo("#preview-cancel"));
+  $("form-back").addEventListener("click", goTo("#preview-summary"));
+  $("cancel-back").addEventListener("click", goTo("#preview-summary"));
+
+  const record = sampleRecord(topics);
   if (kind === "form") {
     renderForm(topics);
     $("submit-btn").textContent = TEXT.previewOnly;
-    $("subscribe-form").addEventListener("submit", (event) => {
-      event.preventDefault();
-      setStatus(TEXT.previewOnly, "info");
-    });
     show("form");
+  } else if (kind === "edit") {
+    renderForm(topics, record);
+    show("form");
+  } else if (kind === "cancel" || kind === "cancelled") {
+    show(kind);
   } else {
-    renderSummary(topics, sampleRecord(topics), { fresh: false });
+    renderSummary(topics, record, { fresh: false });
     show("summary");
   }
 }
 
 // ---------------------------------------------------------------------------
-// Real flow: Firebase email-link sign-in, then read/create subscribers/{uid}
+// Real flow: Firebase email-link sign-in, then read/create/update subscribers/{uid}
 // ---------------------------------------------------------------------------
 
 async function loadSdk() {
@@ -514,6 +576,7 @@ async function startApp(topicsPromise) {
   let signedOutByUser = false;
   let handledUid = null; // the signed-in user the screens already reflect
   let pendingEmail = ""; // the address a link was just sent to
+  let record = null; // the signed-in user's subscriber document as last read or written
 
   const stripLinkFromUrl = () => history.replaceState(null, "", location.pathname);
 
@@ -534,9 +597,9 @@ async function startApp(topicsPromise) {
     try {
       const topics = await topicsPromise;
       const snapshot = await sdk.getDoc(sdk.doc(db, "subscribers", user.uid));
-      if (snapshot.exists()) {
-        renderSummary(topics, snapshot.data(), { fresh: false });
-        show("summary", { focus });
+      record = snapshot.exists() ? snapshot.data() : null;
+      if (record) {
+        showRecord(topics, { focus });
       } else {
         renderForm(topics);
         show("form", { focus });
@@ -546,6 +609,29 @@ async function startApp(topicsPromise) {
       setStatus(friendlyError(err), "error");
       show("fatal");
     }
+  }
+
+  // An existing subscription: the summary, or the cancelled state when it is inactive (the digest
+  // skips `active: false` and nothing else, so a record without `active` shows as subscribed).
+  function showRecord(topics, { focus }) {
+    if (record.active === false) {
+      show("cancelled", { focus });
+    } else {
+      renderSummary(topics, record, { fresh: false });
+      show("summary", { focus });
+    }
+  }
+
+  // Writes `changes` to the signed-in user's document, always with the server's updated_at; the
+  // rules allow only the choices and `active` to change. Keeps `record` in step.
+  async function updateRecord(changes) {
+    const user = auth.currentUser;
+    if (!user) throw new Error("not signed in");
+    await sdk.updateDoc(sdk.doc(db, "subscribers", user.uid), {
+      ...changes,
+      updated_at: sdk.serverTimestamp(),
+    });
+    record = { ...record, ...changes };
   }
 
   async function completeSignIn(email) {
@@ -671,31 +757,18 @@ async function startApp(topicsPromise) {
     show("email", { focus: true });
   });
 
-  // --- Screen 3: create the subscription
-  $("subscribe-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const user = auth.currentUser;
-    const topicIds = selectedTopics();
-    const cadence = selectedCadence();
-    const lang = selectedLang();
-    if (!user || !subjectCount() || !cadence || !lang) return;
-
-    const form = $("subscribe-form");
-    form.dataset.busy = "1";
-    updateSubmitState();
-    setBusy($("submit-btn"), true);
+  // --- Screen 3a: create the subscription, or save the edited one
+  async function createSubscription(user, choices) {
     const ref = sdk.doc(db, "subscribers", user.uid);
     try {
       await sdk.setDoc(ref, {
         email: user.email,
-        topics: topicIds,
-        cadence,
-        lang,
+        ...choices,
         created_at: sdk.serverTimestamp(),
         active: true,
       });
-      const topics = await topicsPromise;
-      renderSummary(topics, { topics: topicIds, cadence, lang }, { fresh: true });
+      record = { email: user.email, ...choices, active: true };
+      renderSummary(await topicsPromise, record, { fresh: true });
       setStatus(TEXT.registered, "success");
       show("summary", { focus: true });
     } catch (err) {
@@ -709,16 +782,105 @@ async function startApp(topicsPromise) {
         console.error(readErr);
       }
       if (existing) {
-        renderSummary(await topicsPromise, existing, { fresh: false });
+        record = existing;
         setStatus("");
-        show("summary", { focus: true });
+        showRecord(await topicsPromise, { focus: true });
       } else {
         setStatus(friendlyError(err), "error");
       }
+    }
+  }
+
+  // On failure the form stays as it is, with the error.
+  async function saveChanges(choices) {
+    try {
+      await updateRecord(choices);
+      renderSummary(await topicsPromise, record, { fresh: true });
+      setStatus(TEXT.saved, "success");
+      show("summary", { focus: true });
+    } catch (err) {
+      console.error(err);
+      setStatus(friendlyError(err), "error");
+    }
+  }
+
+  $("subscribe-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = $("subscribe-form");
+    if (form.dataset.busy === "1") return;
+    const user = auth.currentUser;
+    const choices = { topics: selectedTopics(), cadence: selectedCadence(), lang: selectedLang() };
+    if (!user || !subjectCount() || !choices.cadence || !choices.lang) return;
+
+    form.dataset.busy = "1";
+    updateSubmitState();
+    setBusy($("submit-btn"), true);
+    $("form-back").disabled = true;
+    try {
+      if (form.dataset.mode === "edit") await saveChanges(choices);
+      else await createSubscription(user, choices);
     } finally {
       form.dataset.busy = "0";
       setBusy($("submit-btn"), false);
+      $("form-back").disabled = false;
       updateSubmitState();
+    }
+  });
+
+  const backToSummary = () => {
+    setStatus("");
+    show("summary", { focus: true });
+  };
+
+  $("form-back").addEventListener("click", backToSummary);
+
+  // --- Screen 3b: the summary's actions
+  $("edit-sub").addEventListener("click", async () => {
+    if (!record) return;
+    setStatus("");
+    renderForm(await topicsPromise, record);
+    show("form", { focus: true });
+  });
+
+  $("cancel-sub").addEventListener("click", () => {
+    setStatus("");
+    show("cancel", { focus: true });
+  });
+
+  // --- Screen 3c: confirm cancelling. The document stays, with active == false.
+  $("cancel-back").addEventListener("click", backToSummary);
+
+  $("cancel-confirm").addEventListener("click", async () => {
+    const button = $("cancel-confirm");
+    setBusy(button, true);
+    $("cancel-back").disabled = true;
+    try {
+      await updateRecord({ active: false });
+      setStatus("");
+      show("cancelled", { focus: true });
+    } catch (err) {
+      console.error(err);
+      setStatus(friendlyError(err), "error");
+    } finally {
+      setBusy(button, false);
+      $("cancel-back").disabled = false;
+    }
+  });
+
+  // --- Screen 3d: cancelled; resubscribing brings back the previous choices
+  $("resubscribe").addEventListener("click", async () => {
+    const button = $("resubscribe");
+    setBusy(button, true);
+    try {
+      await updateRecord({ active: true });
+      renderSummary(await topicsPromise, record, { fresh: true });
+      setStatus(TEXT.resubscribed, "success");
+      show("summary", { focus: true });
+    } catch (err) {
+      console.error(err);
+      setStatus(friendlyError(err), "error");
+    } finally {
+      setBusy(button, false);
     }
   });
 
@@ -743,6 +905,7 @@ async function startApp(topicsPromise) {
       if (user.uid !== handledUid) onUser(user, { focus: false });
     } else {
       handledUid = null;
+      record = null;
       $("session").hidden = true;
       $("session-email").textContent = "";
       show("email", { focus: signedOutByUser });
