@@ -30,6 +30,11 @@ def _no_real_smtp(monkeypatch):
     for name in _SEND_ENV:
         monkeypatch.delenv(name, raising=False)
 
+    # setenv-then-delenv registers an undo even though the variable is absent; a bare
+    # delenv(raising=False) would not, so code under test setting it would leak into later tests.
+    monkeypatch.setenv("DIGEST_DRY_RUN", "")
+    monkeypatch.delenv("DIGEST_DRY_RUN")
+
     def no_smtp(*a, **k):
         raise AssertionError("tests must not open a real SMTP connection")
 
