@@ -349,6 +349,34 @@ def test_an_inactive_document_is_skipped_silently():
     assert [s.uid for s in result.subscribers] == ["uidA"] and result.problems == ()
 
 
+def test_updated_at_is_read_and_an_inactive_document_is_kept_for_the_change_list_only():
+    session = FakeSession(page(
+        doc("edited", extra={"updated_at": {"timestampValue": "2026-10-20T09:15:00.123456789Z"}}),
+        doc("gone", email=OTHER_EMAIL, active=False,
+            extra={"updated_at": {"timestampValue": "2026-10-21T10:00:00+03:00"}}),
+    ))
+    result = source(session).load(TAXONOMY)
+    (edited,) = result.subscribers  # the inactive one is never a subscriber
+    assert edited.updated_at == datetime(2026, 10, 20, 9, 15, 0, 123456, tzinfo=UTC)
+    (gone,) = result.inactive
+    assert (gone.uid, gone.email, gone.updated_at) == ("gone", OTHER_EMAIL, datetime(2026, 10, 21, 7, 0, tzinfo=UTC))
+    assert result.problems == ()
+    assert_clean(repr(result))
+
+
+def test_an_unusable_updated_at_is_a_problem_but_never_drops_the_record():
+    bad = doc("uidA", extra={"updated_at": {"timestampValue": "not a time"}})
+    off = doc("gone", email=OTHER_EMAIL, active=False, extra={"updated_at": {"stringValue": EMAIL}})
+    result = source(FakeSession(page(bad, off))).load(TAXONOMY)
+    assert [(s.uid, s.updated_at) for s in result.subscribers] == [("uidA", None)]
+    assert [(r.uid, r.updated_at) for r in result.inactive] == [("gone", None)]
+    assert result.problems == (
+        "subscriber uidA: field 'updated_at' has an invalid value (timestampValue)",
+        "subscriber gone: updated_at is not an ISO-8601 timestamp with a UTC offset (ignored)",
+    )
+    assert_clean(repr(result))
+
+
 def test_a_document_with_no_fields_is_a_problem():
     session = FakeSession(page({"name": f"{DOCS}/empty"}, doc("uidA")))
     result = source(session).load(TAXONOMY)

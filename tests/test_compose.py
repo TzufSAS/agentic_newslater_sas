@@ -8,6 +8,7 @@ from datetime import date, datetime, timezone
 import pytest
 
 from digest.compose import (
+    SUBSCRIPTION_URL,
     TEXT_WIDTH,
     admin_subject,
     issue_subject,
@@ -15,7 +16,10 @@ from digest.compose import (
     render_issue,
     safe_url,
 )
-from digest.models import AdminReport, Issue, IssueItem, SourceAlert
+from digest.models import AdminReport, Issue, IssueItem, SourceAlert, SubscriptionChange
+
+
+RLM = "\u200f"  # RIGHT-TO-LEFT MARK
 
 
 def dt(day: int, hour: int = 8) -> datetime:
@@ -240,7 +244,8 @@ def test_issue_escaping_and_unsafe_urls():
     assert '" onmouseover=' not in html and "&#34; onmouseover=" in html
     assert "onerror=alert(3)>" not in html
     assert "javascript:" not in html.lower() and "javascript:" not in text.lower()
-    assert html.count("href=") == 1  # only the safe item links; the javascript: title is plain text
+    # only the safe item link and the subscription page; the javascript: title is plain text
+    assert re.findall(r'href="([^"]*)"', html) == ["https://e.com/b", SUBSCRIPTION_URL]
     assert "&lt;b&gt;Topic&lt;/b&gt;" in html
 
 
@@ -250,7 +255,8 @@ def test_issue_html_has_no_script_or_external_assets():
         assert "<script" not in html.lower()
         assert "<link" not in html.lower()
         assert "<style" not in html.lower()
-        assert not re.search(r"(src|href)=\"(?!https?://example\.com/)", html)
+        hrefs = re.findall(r'(?:src|href)="([^"]*)"', html)
+        assert all(h.startswith("https://example.com/") or h == SUBSCRIPTION_URL for h in hrefs)
 
 
 def test_issue_text_cannot_be_injected_with_newlines():
@@ -322,30 +328,36 @@ def test_empty_welcome_without_next_issue_omits_the_date_sentence():
     assert "arrives" not in plain(html) and "arrives" not in text
 
 
-FORBIDDEN_IN_WELCOME = ("unsubscribe", "manage", "settings", "preferences")
+MANAGE = {"en": "Change your topics or frequency, or unsubscribe:",
+          "he": "לשינוי הנושאים או התדירות, או לביטול ההרשמה:"}
 
 
-@pytest.mark.parametrize("cadence", ["daily", "weekly", "monthly"])
+@pytest.mark.parametrize("lang", ["en", "he"])
+@pytest.mark.parametrize("kind", ["welcome", "daily", "weekly", "monthly"])
 @pytest.mark.parametrize("with_items", [True, False])
-def test_welcome_never_mentions_settings_or_unsubscribing(cadence, with_items):
+def test_every_issue_links_to_the_subscription_page(kind, lang, with_items):
     items = sample_items() if with_items else []
-    html, text = render_issue(issue(items, "welcome", cadence, next_issue=date(2026, 11, 1),
-                                    admin_email="admin@example.org"))
-    for out in (html, text):
-        for word in FORBIDDEN_IN_WELCOME:
-            assert word not in out.lower(), word
-
-
-def test_no_issue_has_a_manage_or_unsubscribe_link():
-    for kind in LABELS:
-        for items in (sample_items(), []):
-            html, text = render_issue(issue(items, kind, next_issue=date(2026, 11, 1),
-                                            admin_email="admin@example.org"))
-            for out in (html, text):
-                assert "unsubscribe" not in out.lower()
-            # only the item links (and the mailto of an empty issue) are ever linked
-            hrefs = re.findall(r'href="([^"]*)"', html)
-            assert all(h.startswith(("https://example.com/", "mailto:")) for h in hrefs)
+    html, text = render_issue(issue(items, kind, next_issue=date(2026, 11, 1),
+                                    admin_email="admin@example.org", lang=lang))
+    assert SUBSCRIPTION_URL == "https://sas-digest-subscribe.web.app"
+    link = (f'<a href="{SUBSCRIPTION_URL}" style="color:#6b7280;text-decoration:underline;">'
+            "sas-digest-subscribe.web.app</a>")
+    if lang == "he":  # the address is an LTR island in the Hebrew line
+        link = f'<span dir="ltr">{link}</span>'
+    assert f"{MANAGE[lang]} {link}" in html
+    # the footer: the subscription line comes after the cadence sentence, before the attribution
+    footer = html[pos(html, "border-top:1px solid #e5e7eb;padding-top:12px"):]
+    assert pos(footer, "SAS") < pos(footer, MANAGE[lang])
+    if with_items:
+        assert pos(footer, MANAGE[lang]) < pos(footer, "Claude")
+    # text: the line, then the URL alone on its own line (no right-to-left mark on it)
+    lines = text.splitlines()
+    manage = lines.index((RLM if lang == "he" else "") + MANAGE[lang])
+    assert lines[manage + 1] == SUBSCRIPTION_URL
+    # only the item links, the mailto of an empty issue and the subscription page are linked
+    hrefs = re.findall(r'href="([^"]*)"', html)
+    assert hrefs.count(SUBSCRIPTION_URL) == 1
+    assert all(h.startswith(("https://example.com/", "mailto:")) or h == SUBSCRIPTION_URL for h in hrefs)
 
 
 # ---------------------------------------------------------------- footer and alerts
@@ -420,7 +432,9 @@ def test_issue_text_layout_snapshot():
         f"\n* TOP PICKS\n{rule}\n"
         "\nRelease notes\n  SAS Blogs · 13 Oct · by Ann\n  A desc.\n  Why it matters: It is big.\n"
         "https://example.com/rn\n"
-        f"\n{rule}\nYou're receiving the weekly SAS digest for: Viya.\nDescriptions written by Claude\n"
+        f"\n{rule}\nYou're receiving the weekly SAS digest for: Viya.\n"
+        "Change your topics or frequency, or unsubscribe:\nhttps://sas-digest-subscribe.web.app\n"
+        "Descriptions written by Claude\n"
     )
 
 
@@ -530,10 +544,55 @@ def test_admin_text_wraps_and_has_no_address_unless_given():
     assert "mailto:" not in html
 
 
+# ---------------------------------------------------------------- subscription changes
+
+def changes() -> tuple[SubscriptionChange, ...]:
+    return (
+        SubscriptionChange("new", dt(23, 6), "u1", "dana@example.com", "daily", "he", ("ai-agents", "cloud")),
+        SubscriptionChange("updated", dt(24, 15), "u2", "Noam.Levi@Example.org", "weekly", "en",
+                           tuple(f"t{i}" for i in range(8))),
+        SubscriptionChange("cancelled", dt(24, 18), "u3", "ron@example.com"),
+        SubscriptionChange("cancelled", dt(24, 19), "u4", None),  # an inactive record without a valid address
+    )
+
+
+def test_admin_subject_counts_subscription_changes_on_their_own():
+    assert admin_subject(report(changes=changes())) == (
+        "SAS digest health · Sun 25 Oct · 0 issues · 4 subscription changes")
+    assert admin_subject(report(changes=changes()[:1], problems=("p",))) == (
+        "SAS digest health · Sun 25 Oct · 1 issue · 1 subscription change")
+    assert "@" not in admin_subject(report(changes=changes()))
+
+
+def test_admin_lists_subscription_changes_by_address_last():
+    html, text = render_admin(replace(full_report(), changes=changes(), changes_since=dt(22, 5)))
+    lines = [
+        "Fri 23 Oct 09:00 · New subscriber: dana@example.com (daily, Hebrew; topics: ai-agents, cloud)",
+        "Sat 24 Oct 18:00 · Updated settings: Noam.Levi@Example.org (weekly, English; "
+        "topics: t0, t1, t2, t3, t4, t5 +2 more)",
+        "Sat 24 Oct 21:00 · Cancelled: ron@example.com",
+        "Sat 24 Oct 22:00 · Cancelled: subscriber u4",
+    ]
+    for out in (plain(html), flat(text)):
+        assert pos(out.lower(), "source alerts") < pos(out.lower(), "subscription changes since thu 22 oct 08:00")
+        assert [pos(out, ln) for ln in lines] == sorted(pos(out, ln) for ln in lines)
+    assert "mailto:" not in html  # addresses are text, never links
+    html, text = render_admin(report(changes=changes()))
+    assert "Subscription changes</div>" in html and "since" not in plain(html)
+    assert "Nothing to report." not in plain(html)
+
+
+def test_admin_change_lines_are_escaped_and_collapsed():
+    odd = SubscriptionChange("new", dt(23), "u<b>", "a&b@example.com", "daily\n", "fr",
+                             ("<script>x</script>",))
+    html, text = render_admin(report(changes=(odd,)))
+    assert "<script" not in html and "<b>" not in html
+    assert "New subscriber: a&amp;b@example.com (daily, fr; topics: &lt;script&gt;x&lt;/script&gt;)" in html
+    for ln in text.splitlines():
+        assert len(ln) <= TEXT_WIDTH, ln
+
+
 # ================================================================ Hebrew issues
-
-RLM = "‏"
-
 
 def he_item(title, **kw) -> IssueItem:
     kw.setdefault("description", f"תיאור של {title}")

@@ -10,8 +10,11 @@
    True): every due subscriber gets their own issue, see digest.deliver.
 3. Preview (``mode='preview'``): one subscriber's issue, as if due now, to ADMIN_EMAIL only.
 4. Admin email (send mode; a dry run writes ``admin.html|.txt`` instead): source alerts,
-   subscriber-record problems, failed sends. Always sent for failed or deferred sends and when
-   the subscribers could not be read; for alerts and problems at most once per local day.
+   subscriber-record problems, failed sends, and the subscription changes (new, updated,
+   cancelled) since the run that sent the last admin email (``deliver.changes_cutoff``; the last 7
+   days when there is none). Always sent for failed or deferred sends and when the subscribers
+   could not be read; for alerts, problems and changes at most once per local day (changes left
+   out that way are listed by the next one).
 
 Modes:
   * ``dry-run``: files only, under ``out/<local date>-r<run id>/``. Issues and deliveries are
@@ -29,7 +32,9 @@ when a source failed, scoring left items unscored, an issue failed or was deferr
 email failed, or some subscriber records had problems. Else ``ok``.
 
 Email addresses never reach the DB, run stats, the run log, out/ files or log messages:
-subscribers are named by profile_id.
+subscribers are named by profile_id. The one place a subscriber's address appears outside their
+own issue is the admin email's list of subscription changes, sent to ADMIN_EMAIL only (its out/
+copy is scrubbed, see ``deliver.send_admin``).
 """
 from __future__ import annotations
 
@@ -49,6 +54,7 @@ from digest.deliver import (
     PREVIEW_PREFIX,
     IssueReport,
     Mailer,
+    changes_cutoff,
     deliver_all,
     find_subscriber,
     log_crash,
@@ -60,7 +66,7 @@ from digest.models import AdminReport, SourceAlert
 from digest.sources.base import SourceConfig, fallback_unavailable_message, run_fetcher
 from digest.send import Sender
 from digest.store import RUN_MODES, ClaudeCall, SharedEnrichment, Store
-from digest.subscribers import LoadResult
+from digest.subscribers import LoadResult, changes_since
 from digest.topics import OTHER_GROUP, Taxonomy
 from digest.usage import allocate, whole_call
 from scrapers import save_debug
@@ -585,11 +591,22 @@ def run_digest(
             counts = _delivery_counts(loaded, issues, mode)
             failed = tuple((r.profile_id, r.error or "failed") for r in issues if r.status == "failed")
             must = bool(failed or sub_error or counts["deferred"] or deliver_crashed)
-            if mode in ("send", "dry-run") and (must or alerts or problems):
+            changes, since = (), None
+            if mode in ("send", "dry-run") and loaded is not None and not sub_error:
+                try:
+                    since = changes_cutoff(store, now)
+                    changes = changes_since(loaded, since)
+                except Exception as e:  # noqa: BLE001  (the type only: record content stays out of logs)
+                    logger.error("finding the subscription changes failed (%s)", type(e).__name__)
+                else:
+                    if changes:
+                        logger.info("%d subscription change(s) since %s", len(changes), since.isoformat())
+            if mode in ("send", "dry-run") and (must or alerts or problems or changes):
                 report = AdminReport(
                     run_date=local_today, run_id=run_id, alerts=tuple(alerts), problems=problems,
                     failed=failed, subscribers_error=sub_error,
                     counts={("dry-run" if k == "dry_run" else k): v for k, v in counts.items()},
+                    changes=changes, changes_since=since,
                 )
                 admin = send_admin(store, report, mode=mode, issue_dir=issue_dir, must=must, mailer=mailer,
                                    admin_email=admin_email, when=_elapsed_now)

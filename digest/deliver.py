@@ -8,7 +8,8 @@ shared Claude scoring call), once per run:
   not delivered to them yet, ranked on the shared scores; items of a gated source such as GitHub
   only for those whose ``Subscriber.sources`` let it through).
 - ``preview_issue``: one subscriber's issue as if it were due now, emailed to the admin only.
-- ``send_admin``: the admin health email (source alerts, subscriber problems, failed sends).
+- ``send_admin``: the admin health email (source alerts, subscriber problems, failed sends and
+  the subscription changes since ``changes_cutoff``).
 
 What happens to one due subscriber (``IssueReport.status``):
 
@@ -29,9 +30,12 @@ Messages go one at a time over one SMTP session (``Mailer``): only the subscribe
 To:, ``SEND_INTERVAL_S`` between messages (through the injected ``sleep``), and no message is
 started after ``deadline``.
 
-Email addresses: a subscriber's address is used only as the To: of their message. It never
-reaches the DB, run stats, logs or out/ files (errors are scrubbed of it); the admin address is
-replaced by ``ADMIN_PLACEHOLDER`` in out/ files (an empty weekly/monthly issue links to it).
+Email addresses: a subscriber's address is used only as the To: of their message, and in the
+admin email's list of subscription changes (the one deliberate exception: the admin chose to see
+who changed, and only ADMIN_EMAIL gets that message). It never reaches the DB, run stats, logs
+or out/ files (errors are scrubbed of it; the out/ copy of the admin email reads
+``SUBSCRIBER_PLACEHOLDER`` instead); the admin address is replaced by ``ADMIN_PLACEHOLDER`` in
+out/ files (an empty weekly/monthly issue links to it).
 """
 from __future__ import annotations
 
@@ -42,7 +46,7 @@ import traceback
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from html import escape
 from pathlib import Path
 from typing import Any
@@ -61,6 +65,11 @@ logger = logging.getLogger(__name__)
 SEND_INTERVAL_S = 2.0  # between two messages: keeps well under Office365's 30 messages a minute
 PREVIEW_PREFIX = "[Preview] "
 ADMIN_PLACEHOLDER = "ADMIN_EMAIL"  # stands for the admin address in out/ files
+# stands for a subscriber's address in the out/ admin email (no "<": it must show in the HTML copy too)
+SUBSCRIBER_PLACEHOLDER = "SUBSCRIBER_EMAIL"
+# The subscription changes cut-off when no admin email ever went out (a new DB, or a dry-run DB,
+# which records no sends): the admin email lists the changes of the last 7 days.
+CHANGES_FALLBACK = timedelta(days=7)
 ERROR_MAX = 300
 REPORT_STATUSES = ("sent", "empty", "dry-run", "waiting", "deferred", "failed", "preview")
 DELIVERY_MODES = ("send", "dry-run")
@@ -174,12 +183,17 @@ def log_crash(what: str, e: BaseException, addresses: Iterable[str | None]) -> s
 
 
 def _write_files(
-    issue_dir: Path, stem: str, html: str, text: str, *, admin: str | None, recipient: str | None = None
+    issue_dir: Path, stem: str, html: str, text: str, *, admin: str | None, recipient: str | None = None,
+    subscribers: Iterable[str | None] = (),
 ) -> tuple[Path, Path]:
     """Write ``<stem>.html|.txt``: the admin address reads ADMIN_PLACEHOLDER (an empty weekly or
-    monthly issue links to it); the recipient's address (never in the content) "<recipient>"."""
+    monthly issue links to it); the recipient's address (never in the content) "<recipient>";
+    ``subscribers`` (the addresses in the admin email's change list) SUBSCRIBER_PLACEHOLDER."""
+    subscribers = list(subscribers)
+
     def clean(s: str) -> str:
-        return scrub(scrub(s, [admin], ADMIN_PLACEHOLDER), [recipient], "<recipient>")
+        s = scrub(scrub(s, [admin], ADMIN_PLACEHOLDER), [recipient], "<recipient>")
+        return scrub(s, subscribers, SUBSCRIBER_PLACEHOLDER)
 
     issue_dir.mkdir(parents=True, exist_ok=True)
     html_path, text_path = issue_dir / f"{stem}.html", issue_dir / f"{stem}.txt"
@@ -504,6 +518,16 @@ def preview_issue(
 # ---------------------------------------------------------------- the admin email
 
 
+def changes_cutoff(store: Store, now: datetime) -> datetime:
+    """Since when the admin email lists subscription changes: the start of the run that sent the
+    last admin email that actually went out (a 'send' row of ADMIN_PROFILE_ID), so a failed or
+    skipped admin email leaves its changes to the next one, and a change made while that run was
+    going (after it read the subscribers) is not lost; a change in those few minutes may be listed
+    twice. ``now - CHANGES_FALLBACK`` when there is none."""
+    last = store.last_sent_run_started_at(ADMIN_PROFILE_ID, "send")
+    return last if last is not None else now - CHANGES_FALLBACK
+
+
 def send_admin(
     store: Store,
     report: AdminReport,
@@ -523,7 +547,11 @@ def send_admin(
     recorded with ``record_send``. Returns {status: written | sent | skipped | failed, subject,
     message_id, error, reason, html_path, text_path}; status 'sent' with an error means it went
     out but recording it failed.
+
+    The addresses of ``report.changes`` go only into the message to ``admin_email``: the files
+    read SUBSCRIBER_PLACEHOLDER instead, and errors are scrubbed of them.
     """
+    subscribers = [c.email for c in report.changes]
     info: dict[str, Any] = {"status": None, "subject": None, "message_id": None, "error": None,
                             "reason": None, "html_path": None, "text_path": None}
     try:
@@ -535,7 +563,8 @@ def send_admin(
                 return info
         subject = admin_subject(report)
         html, text = render_admin(report)
-        html_path, text_path = _write_files(Path(issue_dir), "admin", html, text, admin=admin_email)
+        html_path, text_path = _write_files(Path(issue_dir), "admin", html, text, admin=admin_email,
+                                            subscribers=subscribers)
         info.update(subject=subject, html_path=html_path, text_path=text_path)
         if mode != "send":
             info["status"] = "written"
@@ -544,7 +573,7 @@ def send_admin(
             raise ValueError("no sender or ADMIN_EMAIL for the admin email")
         message_id = mailer.send(subject, html, text, admin_email)
     except Exception as e:  # noqa: BLE001
-        err = error_text(e, [admin_email])
+        err = error_text(e, [admin_email, *subscribers])
         logger.error("the admin email failed: %s", err)
         info.update(status="failed", error=err)
         return info
@@ -553,7 +582,7 @@ def send_admin(
     try:
         store.record_send(SendRecord(report.run_id, ADMIN_PROFILE_ID, "send", sent_at, message_id, 1, subject))
     except Exception as e:  # noqa: BLE001
-        info["error"] = f"sent as {message_id} but recording failed: {error_text(e, [admin_email])}"
+        info["error"] = f"sent as {message_id} but recording failed: {error_text(e, [admin_email, *subscribers])}"
         logger.error("admin email: %s", info["error"])
     else:
         logger.info("admin email sent: %s", message_id)

@@ -889,6 +889,16 @@ class Store:
         ).fetchone()
         return _from_db(row["t"])
 
+    def last_sent_run_started_at(self, profile_id: str, kind: str = "send") -> datetime | None:
+        """When the run that sent the newest email of ``kind`` to ``profile_id`` started (None if
+        never)."""
+        row = self._conn.execute(
+            "SELECT r.started_at AS t FROM sends s JOIN runs r ON r.id = s.run_id"
+            " WHERE s.profile_id = ? AND s.kind = ? ORDER BY s.sent_at DESC, s.id DESC LIMIT 1",
+            (profile_id, kind),
+        ).fetchone()
+        return _from_db(row["t"]) if row else None
+
     def sends(self, profile_id: str | None = None) -> list[SendRecord]:
         rows = self._conn.execute(
             "SELECT * FROM sends" + (" WHERE profile_id = ?" if profile_id else "") + " ORDER BY id",

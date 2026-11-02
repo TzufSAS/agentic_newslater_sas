@@ -19,6 +19,9 @@
 {{ item_sections(sections, why, not rtl) }}
 {{ "-" * 72 }}
 {{ footer | wrap("") }}
+{# the URL on its own line, like the item links: it stays whole and left-to-right #}
+{{ manage | wrap("") }}
+{{ manage_url }}
 {% if attribution %}
 {{ attribution }}
 {% endif %}

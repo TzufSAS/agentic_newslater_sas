@@ -8,8 +8,10 @@ import pytest
 from digest.subscribers import (
     ADMIN_PROFILE_ID,
     FileSubscribers,
+    InactiveRecord,
     LoadResult,
     Subscriber,
+    changes_since,
     finalize,
     parse_record,
     parse_records,
@@ -65,6 +67,7 @@ def _sub(uid="u1", email="a@example.com", created=datetime(2026, 9, 1, tzinfo=UT
         choices=over.pop("choices", ("alpha-one",)),
         cadence=over.pop("cadence", "daily"),
         created_at=created,
+        updated_at=over.pop("updated_at", None),
     )
 
 
@@ -191,6 +194,113 @@ def test_inactive_record_is_skipped_silently():
 
 def test_inactive_record_is_not_validated():
     assert parse_record("u", {"active": False, "email": "nope", "topics": []}, TAX) == (None, [])
+
+
+# --- updated_at and inactive records --------------------------------------------------------
+
+
+@pytest.mark.parametrize("value, expected", [
+    (..., None),
+    (None, None),
+    (datetime(2026, 10, 20, 12, 0, tzinfo=timezone(timedelta(hours=3))), datetime(2026, 10, 20, 9, 0, tzinfo=UTC)),
+    ("2026-10-20T09:00:00Z", datetime(2026, 10, 20, 9, 0, tzinfo=UTC)),
+])
+def test_updated_at(value, expected):
+    sub, warnings = parse_record("u", _record(updated_at=value), TAX)
+    assert sub.updated_at == expected and warnings == []
+
+
+@pytest.mark.parametrize("value, reason", [
+    ("yesterday", "updated_at is not an ISO-8601 timestamp with a UTC offset"),
+    ("2026-10-20T09:00:00", "updated_at has no UTC offset"),
+    (datetime(2026, 10, 20, 9, 0), "updated_at has no UTC offset"),
+    (12345, "updated_at must be a timestamp"),
+    (SECRET, "updated_at is not an ISO-8601 timestamp with a UTC offset"),
+])
+def test_a_bad_updated_at_is_a_problem_line_and_the_subscriber_stays(value, reason):
+    result = parse_records([("u1", _record(updated_at=value))], TAX)
+    assert [(s.uid, s.updated_at) for s in result.subscribers] == [("u1", None)]
+    assert result.problems == (f"subscriber u1: {reason} (ignored)",)
+    assert "secret" not in repr(result).lower()
+
+
+def test_subscriber_validates_updated_at():
+    with pytest.raises(ValueError, match="updated_at"):
+        _sub(updated_at=datetime(2026, 10, 1))
+    sub = _sub(updated_at=datetime(2026, 10, 1, 12, 0, tzinfo=timezone(timedelta(hours=3))))
+    assert sub.updated_at == datetime(2026, 10, 1, 9, 0, tzinfo=UTC) and sub.updated_at.tzinfo is UTC
+    assert _sub().updated_at is None
+
+
+def test_inactive_records_are_kept_apart_and_never_validated():
+    result = parse_records([
+        ("on", _record()),
+        ("off", _record(email="Gone@Example.org ", active=False, updated_at="2026-10-21T10:00:00+03:00")),
+        ("off-old", {"active": False, "email": "nope", "topics": []}),  # from before updated_at; no address
+        ("off-bad", _record(email="b@example.org", active=False, updated_at="soon")),
+    ], TAX)
+    assert [s.uid for s in result.subscribers] == ["on"]  # only active records are ever sent to
+    assert result.inactive == (
+        InactiveRecord("off", "Gone@Example.org", datetime(2026, 10, 21, 7, 0, tzinfo=UTC)),
+        InactiveRecord("off-old", None, None),
+        InactiveRecord("off-bad", "b@example.org", None),
+    )
+    assert result.problems == (
+        "subscriber off-bad: updated_at is not an ISO-8601 timestamp with a UTC offset (ignored)",)
+    assert "example.org" not in repr(result)
+
+
+def test_inactive_records_do_not_count_as_duplicates():
+    result = parse_records([("a", _record()), ("b", _record(active=False))], TAX)  # same address
+    assert [s.uid for s in result.subscribers] == ["a"] and result.problems == ()
+    assert [r.uid for r in result.inactive] == ["b"]
+
+
+# --- changes_since --------------------------------------------------------------------------
+
+CUT = datetime(2026, 10, 18, 4, 10, tzinfo=UTC)
+BEFORE, AFTER = CUT - timedelta(days=3), CUT + timedelta(hours=5)
+
+
+def test_changes_since_finds_new_updated_and_cancelled_oldest_first():
+    subs = (
+        _sub("old", "old@example.com", BEFORE),  # untouched, no updated_at
+        _sub("same", "same@example.com", BEFORE, updated_at=BEFORE + timedelta(hours=1)),  # edited before
+        _sub("edit", "edit@example.com", BEFORE, updated_at=AFTER + timedelta(hours=2), cadence="weekly",
+             choices=("alpha", "beta-one")),
+        _sub("new", "new@example.com", AFTER),
+        _sub("new-edit", "ne@example.com", AFTER + timedelta(minutes=1), updated_at=AFTER + timedelta(hours=3)),
+    )
+    inactive = (
+        InactiveRecord("bye", "bye@example.com", AFTER + timedelta(hours=1)),
+        InactiveRecord("bye-old", "bo@example.com", BEFORE),  # cancelled before the cut-off
+        InactiveRecord("bye-legacy", "bl@example.com", None),  # no updated_at: never listed
+        InactiveRecord("bye-noaddr", None, AFTER + timedelta(hours=4)),
+    )
+    changes = changes_since(LoadResult(subs, inactive=inactive), CUT)
+    assert [(c.kind, c.uid, c.email) for c in changes] == [
+        ("new", "new", "new@example.com"),
+        ("new", "new-edit", "ne@example.com"),  # created after the cut-off: new, whatever updated_at says
+        ("cancelled", "bye", "bye@example.com"),
+        ("updated", "edit", "edit@example.com"),
+        ("cancelled", "bye-noaddr", None),
+    ]
+    new, _, bye, edit, _ = changes
+    assert new.at == AFTER and (new.cadence, new.lang, new.topics) == ("daily", "en", ("alpha-one",))
+    assert edit.at == AFTER + timedelta(hours=2) and (edit.cadence, edit.topics) == ("weekly", ("alpha", "beta-one"))
+    assert (bye.cadence, bye.lang, bye.topics) == (None, None, ())
+    assert "example.com" not in repr(changes)
+
+
+def test_changes_since_the_cutoff_itself_is_not_after_it():
+    subs = (_sub("a", "a@example.com", CUT), _sub("b", "b@example.com", BEFORE, updated_at=CUT))
+    assert changes_since(LoadResult(subs, inactive=(InactiveRecord("c", None, CUT),)), CUT) == ()
+    assert changes_since(LoadResult(()), CUT) == ()
+
+
+def test_changes_since_needs_an_aware_cutoff():
+    with pytest.raises(ValueError, match="timezone-aware"):
+        changes_since(LoadResult(()), datetime(2026, 10, 18))
 
 
 # --- parse_record: malformed ----------------------------------------------------------------
@@ -582,6 +692,11 @@ def test_file_subscribers_fixture(real):
     assert monthly.topics == {"fraud-risk-compliance"}
     assert monthly.lang == "he"
     assert {s.lang for s in (override, daily, weekly)} == {"en"}  # no lang in the record
+
+    assert weekly.updated_at == datetime(2026, 10, 16, 9, 0, tzinfo=UTC)
+    assert {s.updated_at for s in (override, daily, monthly)} == {None}  # from before updated_at
+    assert result.inactive == (InactiveRecord("uid-inactive-1", "gone@example.org",
+                                              datetime(2026, 10, 17, 18, 30, tzinfo=UTC)),)
 
     assert all(s.profile_id != ADMIN_PROFILE_ID for s in result.subscribers)
     assert "example" not in repr(result)

@@ -26,6 +26,7 @@ import logging
 import os
 import re
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
@@ -256,7 +257,7 @@ class FirestoreSubscribers:
             problems.extend(f"subscriber {uid}: {p}" for p in field_problems)
             pairs.append((uid, data))
         parsed = parse_records(pairs, taxonomy)
-        return LoadResult(parsed.subscribers, (*problems, *parsed.problems))
+        return replace(parsed, problems=(*problems, *parsed.problems))
 
     def _fetch_documents(self) -> list[Any]:
         """Every document of the collection; raises _ReadError (no secrets in it) when it cannot."""

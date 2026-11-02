@@ -1,6 +1,7 @@
 # Subscriber records in the shape the subscription page writes to Firestore (see
 # digest/subscribers.py). Topic ids are those of the real topics.yaml. Addresses are fake.
 # `lang` (en | he) is the email language; a record without it (as most here) is English.
+# `updated_at` is set by the page on every edit, cancel and resubscribe (most here are older).
 subscribers:
   uid-daily-1:
     email: dana@example.com
@@ -14,6 +15,7 @@ subscribers:
     topics: [viya-releases, sas-language]
     cadence: weekly
     created_at: "2026-09-03T10:30:00+03:00"  # a string with an offset
+    updated_at: 2026-10-16T09:00:00Z  # settings changed on the page
     active: true
 
   uid-monthly-1:
@@ -29,6 +31,7 @@ subscribers:
     topics: [ml-mlops]
     cadence: daily
     created_at: 2026-08-01T00:00:00Z
+    updated_at: 2026-10-17T18:30:00Z  # cancelled on the page
     active: false
 
   uid-override-1:
