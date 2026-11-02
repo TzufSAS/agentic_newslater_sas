@@ -133,8 +133,7 @@ status, `delivery` counts and per-issue outcomes, tokens, cost).
 
 ## Operations (GitHub Actions)
 
-Workflow: `.github/workflows/digest.yml` ("Daily digest"). The old
-`.github/workflows/daily_digest.yml` is the legacy app, manual only.
+Workflow: `.github/workflows/digest.yml` ("Daily digest").
 
 ### First-time setup
 
@@ -368,7 +367,7 @@ not in `topics.yaml` or an invalid cadence or language, so fix such a document i
   `schedule.py` (send calendar), `subscribers.py`, `select.py` (per-subscriber picks),
   `compose.py` (rendering), `send.py` (email), `deliver.py` (per-subscriber delivery and the
   admin email), `pipeline.py` (one run), `cli.py`.
-- `legacy/`, `scrapers/`, `config.py`: the old app and the scrapers the `scraper` fetcher wraps.
+- `scrapers/`, `config.py`: the old app's scrapers, which the `scraper` fetcher wraps.
 
 ## Tests
 
