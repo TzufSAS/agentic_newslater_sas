@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Handmade, in the shape of https://communities.sas.com/rss/board?board.id=library (made-up articles). -->
+<rss xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:taxo="http://purl.org/rss/1.0/modules/taxonomy/" version="2.0">
+  <channel>
+    <title>SAS Communities Library articles</title>
+    <link>https://communities.sas.com/t5/SAS-Communities-Library/tkb-p/library</link>
+    <description>SAS Communities Library articles</description>
+    <item>
+      <title>From Risk Measurement to Risk Decisions: How SAS Connects the Models to the Business Choices They Inform</title>
+      <link>https://communities.sas.com/t5/SAS-Communities-Library/From-Risk-Measurement-to-Risk-Decisions-How-SAS-Connects-the/ta-p/995001</link>
+      <description>&lt;P&gt;Risk models are only useful when their numbers &lt;STRONG&gt;change a decision&lt;/STRONG&gt;.&lt;/P&gt;&lt;P&gt;This article walks through the steps.&lt;/P&gt;</description>
+      <pubDate>Mon, 26 Oct 2026 10:15:00 GMT</pubDate>
+      <guid>https://communities.sas.com/t5/SAS-Communities-Library/From-Risk-Measurement-to-Risk-Decisions-How-SAS-Connects-the/ta-p/995001</guid>
+      <dc:creator>ExampleAuthor</dc:creator>
+      <dc:date>2026-10-26T10:15:00Z</dc:date>
+    </item>
+    <item>
+      <title>SAS Viya Migration: What’s Changed with Mappings</title>
+      <link>https://communities.sas.com/t5/SAS-Communities-Library/SAS-Viya-Migration-What-s-Changed-with-Mappings/ta-p/995002</link>
+      <description>&lt;P&gt;A short note on mappings after a migration.&lt;/P&gt;</description>
+      <pubDate>Sun, 25 Oct 2026 08:00:00 GMT</pubDate>
+      <guid>https://communities.sas.com/t5/SAS-Communities-Library/SAS-Viya-Migration-What-s-Changed-with-Mappings/ta-p/995002</guid>
+      <dc:creator>AnotherAuthor</dc:creator>
+      <dc:date>2026-10-25T08:00:00Z</dc:date>
+    </item>
+    <item>
+      <title>An older article outside the window</title>
+      <link>https://communities.sas.com/t5/SAS-Communities-Library/An-older-article-outside-the-window/ta-p/994000</link>
+      <description>&lt;P&gt;Old.&lt;/P&gt;</description>
+      <pubDate>Mon, 12 Oct 2026 08:00:00 GMT</pubDate>
+      <guid>https://communities.sas.com/t5/SAS-Communities-Library/An-older-article-outside-the-window/ta-p/994000</guid>
+      <dc:creator>ExampleAuthor</dc:creator>
+      <dc:date>2026-10-12T08:00:00Z</dc:date>
+    </item>
+  </channel>
+</rss>
