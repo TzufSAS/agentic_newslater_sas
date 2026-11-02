@@ -6,10 +6,12 @@
 rules_version = '2';
 
 // Subscriptions to the SAS news digest: one document per employee, subscribers/{uid}, created once
-// by the subscription page (web/public/). The digest reads them with a service account, which these
-// rules do not apply to. Changing topics or cadence and unsubscribing are done by the admin in the
-// Firebase console, so a client may only read its own document and create it: no update, delete
-// or list. Everything else in the database is denied.
+// by the subscription page (web/public/). On the same page the subscriber later changes topics,
+// cadence or language, cancels (active == false; the document stays) and resubscribes. The digest
+// reads the documents with a service account, which these rules do not apply to. A client may read,
+// create and update only its own document, and an update touches only the choices, active and
+// updated_at: no delete or list. The admin can still change anything in the Firebase console.
+// Everything else in the database is denied.
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -36,29 +38,54 @@ service cloud.firestore {
       return [{{FILTER_IDS}}];
     }
 
-    // The document the page writes: exactly these fields, the signed-in address, a known cadence,
-    // a known email language (he or en), 1-40 distinct known topic ids of which at least one is not
-    // a source filter, the server's timestamp and active == true.
-    function isValidNewSubscription(sub) {
-      return sub.keys().hasAll(['email', 'topics', 'cadence', 'lang', 'created_at', 'active'])
-        && sub.keys().hasOnly(['email', 'topics', 'cadence', 'lang', 'created_at', 'active'])
-        && sub.email == request.auth.token.email
-        && sub.cadence in ['daily', 'weekly', 'monthly']
-        && sub.lang in ['he', 'en']
+    // The choices made on the page, checked the same way on create and update: a known cadence, a
+    // known email language (he or en; a missing lang means English, as in the digest), 1-40
+    // distinct known topic ids of which at least one is not a source filter.
+    function hasValidChoices(sub) {
+      return sub.cadence in ['daily', 'weekly', 'monthly']
+        && sub.get('lang', 'en') in ['he', 'en']
         && sub.topics is list
         && sub.topics.size() >= 1
         && sub.topics.size() <= 40
         && sub.topics.toSet().size() == sub.topics.size()
         && sub.topics.toSet().hasOnly(allowedTopicIds())
-        && sub.topics.toSet().difference(filterTopicIds().toSet()).size() >= 1
+        && sub.topics.toSet().difference(filterTopicIds().toSet()).size() >= 1;
+    }
+
+    // The document the page creates: exactly these fields (so lang is required), the signed-in
+    // address, valid choices, the server's timestamp and active == true.
+    function isValidNewSubscription(sub) {
+      return sub.keys().hasAll(['email', 'topics', 'cadence', 'lang', 'created_at', 'active'])
+        && sub.keys().hasOnly(['email', 'topics', 'cadence', 'lang', 'created_at', 'active'])
+        && sub.email == request.auth.token.email
+        && hasValidChoices(sub)
         && sub.created_at == request.time
         && sub.active == true;
+    }
+
+    // A change the page makes (edit, cancel, resubscribe): it adds, changes or removes only the
+    // choices, active and updated_at, and always sets updated_at to the server's timestamp, so
+    // email, created_at and any field the admin added (e.g. profile_id) stay as they are. The
+    // resulting document must still hold valid choices and a boolean active. lang is checked only
+    // when present: an older document without one (English) may be cancelled or resubscribed without
+    // choosing a language, but an update can never remove a lang that is there. A plain cancel
+    // (only active -> false and updated_at) skips the choices check, so a subscriber can always
+    // cancel, even when the admin left something the page would not write.
+    function isValidUpdate(before, after) {
+      let changed = after.diff(before).affectedKeys();
+      return changed.hasOnly(['topics', 'cadence', 'lang', 'active', 'updated_at'])
+        && 'updated_at' in changed
+        && ('lang' in after || !('lang' in before))
+        && ((changed.hasOnly(['active', 'updated_at']) && after.active == false) || hasValidChoices(after))
+        && after.active is bool
+        && after.updated_at == request.time;
     }
 
     match /subscribers/{uid} {
       allow get: if isCompanyUser(uid);
       allow create: if isCompanyUser(uid) && isValidNewSubscription(request.resource.data);
-      // No update, delete or list.
+      allow update: if isCompanyUser(uid) && isValidUpdate(resource.data, request.resource.data);
+      // No delete or list.
     }
 
     // Default deny for every other path.

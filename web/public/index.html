@@ -79,9 +79,9 @@
         </form>
       </section>
 
-      <!-- 3a. Subscription form (new subscriber) -->
+      <!-- 3a. Subscription form (new subscriber, or editing an existing subscription) -->
       <section data-view="form" hidden>
-        <h2 class="vh" tabindex="-1">הרשמה לעדכונים</h2>
+        <h2 id="form-title" class="vh" tabindex="-1">הרשמה לעדכונים</h2>
         <form id="subscribe-form" novalidate>
           <fieldset class="form-section">
             <legend class="section-title">על מה תרצו לקבל עדכונים?</legend>
@@ -100,12 +100,13 @@
 
           <div class="action-bar">
             <p id="action-hint" class="action-hint"></p>
+            <button type="button" id="form-back" class="linklike" hidden>חזרה בלי לשמור</button>
             <button type="submit" id="submit-btn" class="btn btn-primary" disabled aria-describedby="action-hint">הרשמה</button>
           </div>
         </form>
       </section>
 
-      <!-- 3b. Read-only summary (existing subscriber, or right after signing up) -->
+      <!-- 3b. Summary (existing subscriber, or right after signing up or saving), with its actions -->
       <section data-view="summary" class="panel" hidden>
         <h2 id="summary-title" class="panel-title" tabindex="-1">כבר נרשמת לעדכונים</h2>
         <div class="summary-block">
@@ -120,6 +121,27 @@
           <h3 class="summary-label">שפת העדכונים</h3>
           <div id="summary-lang" class="cadence-line"></div>
         </div>
+        <div class="summary-actions btn-row">
+          <button type="button" id="edit-sub" class="btn btn-quiet">עריכת ההרשמה</button>
+          <button type="button" id="cancel-sub" class="linklike linklike-quiet">ביטול ההרשמה</button>
+        </div>
+      </section>
+
+      <!-- 3c. Cancelling: a confirmation step -->
+      <section data-view="cancel" class="panel" hidden>
+        <h2 id="cancel-title" class="panel-title" tabindex="-1">לבטל את ההרשמה?</h2>
+        <p class="panel-text">לא יישלחו אליכם עוד עדכונים. הבחירות שלכם יישמרו, כך שאפשר יהיה לחדש את ההרשמה מהעמוד הזה בכל עת.</p>
+        <div class="btn-row">
+          <button type="button" id="cancel-confirm" class="btn btn-danger">כן, לבטל את ההרשמה</button>
+          <button type="button" id="cancel-back" class="linklike">חזרה</button>
+        </div>
+      </section>
+
+      <!-- 3d. Cancelled (right after cancelling, or a returning subscriber whose subscription is cancelled) -->
+      <section data-view="cancelled" class="panel" hidden>
+        <h2 id="cancelled-title" class="panel-title" tabindex="-1">ההרשמה בוטלה</h2>
+        <p class="panel-text">לא יישלחו אליכם עוד עדכונים. הבחירות הקודמות שלכם שמורות, ואפשר לחדש את ההרשמה בלחיצה אחת.</p>
+        <button type="button" id="resubscribe" class="btn btn-primary">חידוש ההרשמה</button>
       </section>
 
       <!-- Unrecoverable load error -->
