@@ -416,12 +416,32 @@ def test_fallback_used_when_sitemap_fails(get, monkeypatch):
     assert "not a sitemap" in res.primary_error
 
 
-def test_shipped_sas_communities_config_works_on_real_fixture(get):
+def _shipped_communities():
     from digest.registry import load_registry
 
-    cfg = next(s for s in load_registry(Path(__file__).parent.parent / "sources.yaml") if s.id == "sas-communities")
-    assert cfg.type == "sitemap" and cfg.silent_after_days == 7
-    assert cfg.fallback["type"] == "scraper" and cfg.fallback["scraper"] == "sas_communities"
-    get(FakeResp((FIX / "sas_communities_library.xml").read_bytes()))
+    return next(s for s in load_registry(Path(__file__).parent.parent / "sources.yaml") if s.id == "sas-communities")
+
+
+def test_shipped_sas_communities_config_reads_the_rss_feed(get):
+    cfg = _shipped_communities()
+    assert cfg.type == "rss" and cfg.silent_after_days == 7 and cfg.fallback["type"] == "sitemap"
+    feed = Path(__file__).parent / "fixtures" / "rss" / "sas_communities_library.xml"
+    get(FakeResp(feed.read_bytes()))
+    res = run_fetcher(cfg, datetime(2026, 10, 20, tzinfo=timezone.utc))
+    assert res.ok and not res.fallback_used and len(res.items) == 2
+    first = res.items[0]
+    # the full title (not the slug, which the site cuts at ~64 characters), the author and the text
+    assert first.title == ("From Risk Measurement to Risk Decisions: How SAS Connects the Models to the "
+                           "Business Choices They Inform")
+    assert first.url == art("From-Risk-Measurement-to-Risk-Decisions-How-SAS-Connects-the", 995001)
+    assert first.author == "ExampleAuthor"
+    assert first.snippet == "Risk models are only useful when their numbers change a decision . This article walks through the steps."
+    assert res.items[1].title == "SAS Viya Migration: What’s Changed with Mappings"
+
+
+def test_shipped_sas_communities_config_falls_back_to_the_sitemap(get):
+    cfg = _shipped_communities()
+    get(FakeResp(b"<html>Just a moment...</html>", status=403, content_type="text/html"),
+        FakeResp((FIX / "sas_communities_library.xml").read_bytes()))
     res = run_fetcher(cfg, datetime(2026, 10, 1, tzinfo=timezone.utc))
-    assert res.ok and not res.fallback_used and len(res.items) == 30
+    assert res.ok and res.fallback_used and res.primary_ok is False and len(res.items) == 30

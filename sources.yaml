@@ -6,26 +6,27 @@ defaults: {lookback_days: 1, silent_after_days: 14}
 sources:
   # SAS Blogs: all topics, via the legacy scraper
   - {id: sas-blogs, name: SAS Blogs, type: scraper, scraper: sas_blogs, url: "https://blogs.sas.com/content/"}
-  # SAS Communities library, via the sitemap that robots.txt advertises (its RSS feeds are disallowed there).
-  # The listing page is behind a Cloudflare Turnstile challenge ("Just a moment...", HTTP 403) for datacenter
-  # IPs such as GitHub Actions runners, and we do not try to get around bot protection. The sitemap is
-  # served plain (despite the .gz name), ~1 MB, newest first, with a lastmod per article. The sitemap
-  # fetcher windows on lastmod and takes the title from the URL slug (no author or snippet: the article
-  # pages are behind the same challenge). Caveat: lastmod also changes when an old article is edited, so
-  # such an article can show up once as new (dedupe by URL prevents repeats). `fallback` is the headless-
-  # Chromium listing scraper (legacy scraper, Playwright: the workflow installs the `browser` extra and
-  # Chromium); it works from residential IPs and is expected to fail on GitHub, which is fine for a fallback.
-  # The library publishes most days. lookback_days 5: the sitemap is one request either way and dedupe
-  # makes the overlap free; it also recovers Oct 14-16 posts missed while the old scraper silently saw
-  # the challenge page and still reported "ok" (which moved this source's window forward).
+  # SAS Communities library. Primary: the library's RSS feed, which has the full titles, the author and
+  # the article text (Claude's descriptions use it). robots.txt disallows the community's RSS path
+  # (/kntur85557/rss, the same feed as /rss/board); SAS gave Tzuf permission to use this feed for the
+  # digest on 2026-11-02. One request per run, well within the Crawl-delay. The feed holds the newest 20
+  # articles (about a week). Fallback: the sitemap that robots.txt advertises, served plain (despite the
+  # .gz name), ~1 MB, windowed on lastmod. It has no author or text, and its titles come from the URL
+  # slug, which the site cuts at about 64 characters (mid-sentence for most titles). Same article URLs
+  # either way, so dedupe by URL holds across the two. The listing page is behind a Cloudflare Turnstile
+  # challenge for datacenter IPs such as GitHub Actions runners, and we do not try to get around bot
+  # protection. Caveat (fallback): lastmod also changes when an old article is edited, so such an article
+  # can show up once as new. lookback_days 5: one request either way and dedupe makes the overlap free.
   - id: sas-communities
     name: SAS Communities Library
-    type: sitemap
-    url: "https://communities.sas.com/sitemap_library.xml.gz"
-    url_pattern: "^https://communities\\.sas\\.com/t5/SAS-Communities-Library/.+/ta-p/\\d+$"
+    type: rss
+    url: "https://communities.sas.com/rss/board?board.id=library"
     lookback_days: 5
     silent_after_days: 7
-    fallback: {type: scraper, scraper: sas_communities, url: "https://communities.sas.com/t5/SAS-Communities-Library/tkb-p/library"}
+    fallback:
+      type: sitemap
+      url: "https://communities.sas.com/sitemap_library.xml.gz"
+      url_pattern: "^https://communities\\.sas\\.com/t5/SAS-Communities-Library/.+/ta-p/\\d+$"
 
   # YouTube channels. Primary: the channel page (youtube_page scraper), which has worked from GitHub's
   # runners at the 07:10 run every day. Fallback: the channel's Atom feed. The feed was moved to fallback
