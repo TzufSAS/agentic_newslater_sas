@@ -1,6 +1,7 @@
 """M7.2: per-subscriber delivery through run_digest (digest/deliver.py + digest/pipeline.py)."""
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, time, timedelta
@@ -10,11 +11,19 @@ import pytest
 from fake_claude import FakeClient, topic_scored
 
 from digest import schedule
-from digest.deliver import ADMIN_PLACEHOLDER, PREVIEW_PREFIX, SEND_INTERVAL_S, find_subscriber
+from digest.deliver import (
+    ADMIN_PLACEHOLDER,
+    CHANGES_FALLBACK,
+    PREVIEW_PREFIX,
+    SEND_INTERVAL_S,
+    SUBSCRIBER_PLACEHOLDER,
+    changes_cutoff,
+    find_subscriber,
+)
 from digest.pipeline import EnrichOptions, run_digest
 from digest.sources.base import FETCHERS, FetchResult, RawItem, SourceConfig
 from digest.store import IssueRecord, SendRecord, SharedEnrichment, Store
-from digest.subscribers import ADMIN_PROFILE_ID, LoadResult, Subscriber
+from digest.subscribers import ADMIN_PROFILE_ID, InactiveRecord, LoadResult, Subscriber
 from digest.topics import OTHER_GROUP, load_taxonomy
 
 REPO = Path(__file__).parent.parent
@@ -811,3 +820,134 @@ def test_the_hebrew_text_is_scored_stored_and_reaches_a_hebrew_reader(tmp_path, 
     assert (row.description_he, row.reason_he) == ("על [cloud:3] Item 1.", "למה [cloud:3] Item 1")
     (issue,) = built
     assert issue.lang == "he" and issue.items[0].description == "על [cloud:3] Item 1."
+
+
+# ---------------------------------------------------------------- subscription changes in the admin email
+
+
+def admin_sent_at(store, when: datetime) -> None:
+    """An admin email that went out at ``when`` (the subscription changes' cut-off)."""
+    run = store.start_run(when, dry_run=False, mode="send")
+    store.record_send(SendRecord(run, ADMIN_PROFILE_ID, "send", when, "<adm@mail.fake>", 1, "SAS digest health"))
+    store.finish_run(run, when, "ok", {})
+
+
+def test_admin_email_lists_the_changes_since_the_last_admin_email_by_address(tmp_path, live, caplog):
+    last = at(SUN) - timedelta(days=2)  # Fri 6 Nov 07:10 local
+    admin_sent_at(live, last)
+    long_ago = last - timedelta(days=30)
+    edited = replace(sub("edited", "weekly", ("cloud", "sas-language"), created=long_ago, email="Edit.Ed@Example.com"),
+                     updated_at=last + timedelta(hours=3), lang="he")
+    quiet = replace(sub("quiet", "daily", created=long_ago), updated_at=last - timedelta(hours=1))
+    new = sub("new", "monthly", created=last + timedelta(days=1))
+    gone = InactiveRecord("uid-gone", "gone@example.org", last + timedelta(hours=5))
+    loaded = LoadResult((sub("old", "daily", created=long_ago), edited, quiet, new), inactive=(gone,))
+    snd = FakeSender()
+    with caplog.at_level("DEBUG"):
+        r = go(tmp_path, live, at(SUN), loaded, sender=snd, deliver=False)
+
+    # a change list alone is reason enough for the admin email; it goes to the admin only
+    assert r.admin["status"] == "sent" and snd.to() == [[ADMIN]] and r.status == "ok"
+    mail = snd.sent[0]
+    assert mail["subject"] == "SAS digest health · Sun 8 Nov · 0 issues · 3 subscription changes" == r.admin["subject"]
+    lines = [
+        "Fri 6 Nov 10:10 · Updated settings: Edit.Ed@Example.com (weekly, Hebrew; topics: cloud, sas-language)",
+        "Fri 6 Nov 12:10 · Cancelled: gone@example.org",
+        "Sat 7 Nov 07:10 · New subscriber: new@example.com (monthly, English; topics: cloud)",
+    ]
+    for out in (mail["html"], flat(mail["text"])):
+        assert [out.index(ln) for ln in lines] == sorted(out.index(ln) for ln in lines)  # oldest first
+    assert "Subscription changes since Fri 6 Nov 07:10" in mail["html"]
+    assert "SUBSCRIPTION CHANGES SINCE FRI 6 NOV 07:10" in mail["text"]
+    assert "old@example.com" not in mail["html"] and "quiet@example.com" not in mail["html"]
+
+    # the addresses reach nothing else: out/ files, the DB, run stats, the run log, the logs
+    addresses = [edited.email, gone.email, new.email]
+
+    def leaks(blob: str) -> list[str]:
+        return [a for a in addresses if a.lower() in blob.lower()]
+
+    html, text = Path(r.admin["html_path"]).read_text(), Path(r.admin["text_path"]).read_text()
+    assert leaks(html + text) == []
+    assert SUBSCRIBER_PLACEHOLDER == "SUBSCRIBER_EMAIL"
+    assert f"Cancelled: {SUBSCRIBER_PLACEHOLDER}" in text and f"Cancelled: {SUBSCRIBER_PLACEHOLDER}" in html
+    assert flat(text) == flat(scrub_all(mail["text"], addresses))
+    assert leaks((tmp_path / "digest.db").read_bytes().decode("latin-1")) == []
+    assert leaks(json.dumps(r.stats)) == [] and leaks((tmp_path / "logs" / "runs.jsonl").read_text()) == []
+    assert leaks(caplog.text) == [] and "3 subscription change(s)" in caplog.text
+    assert leaks(repr(r)) == []
+
+
+def scrub_all(text: str, addresses) -> str:
+    for a in addresses:
+        text = text.replace(a, SUBSCRIBER_PLACEHOLDER)
+    return text
+
+
+def test_without_an_earlier_admin_email_the_dry_run_lists_the_last_7_days_scrubbed(tmp_path, drydb):
+    assert CHANGES_FALLBACK == timedelta(days=7)
+    recent = sub("recent", "daily", created=at(SUN) - timedelta(days=6))
+    older = sub("older", "daily", created=at(SUN) - timedelta(days=8))
+    r = go(tmp_path, drydb, at(SUN), LoadResult((recent, older)), mode="dry-run", deliver=False)
+    assert r.admin["status"] == "written"
+    text = Path(r.admin["text_path"]).read_text()
+    assert "SUBSCRIPTION CHANGES SINCE SUN 1 NOV 07:10" in text
+    assert f"Mon 2 Nov 07:10 · New subscriber: {SUBSCRIBER_PLACEHOLDER} (daily, English; topics: cloud)" in flat(text)
+    assert text.count("New subscriber") == 1
+    assert "@example.com" not in text and "@example.com" not in Path(r.admin["html_path"]).read_text()
+
+
+def test_changes_wait_for_an_admin_email_that_actually_went_out(tmp_path, live):
+    new = sub("new", "daily", created=at(SUN) - timedelta(days=1))
+    snd = FakeSender(fail_for=[ADMIN])
+    r1 = go(tmp_path, live, at(SUN), [new], sender=snd, deliver=False)
+    assert r1.admin["status"] == "failed" and new.email not in r1.admin["error"]
+    # the failed one recorded nothing, so the next one still lists the change
+    snd.fail_for.clear()
+    r2 = go(tmp_path, live, at(SUN, 8, 0), [new], sender=snd, deliver=False)
+    assert r2.admin["status"] == "sent" and "New subscriber: new@example.com" in snd.sent[-1]["html"]
+    # a change after today's admin email waits for tomorrow's (at most one a day)
+    later = sub("later", "weekly", created=at(SUN, 9, 0))
+    r3 = go(tmp_path, live, at(SUN, 10, 0), [new, later], sender=snd, deliver=False)
+    assert r3.admin["status"] == "skipped" and len(snd.sent) == 1
+    r4 = go(tmp_path, live, at(MON), [new, later], sender=snd, deliver=False)
+    assert r4.admin["status"] == "sent" and snd.sent[-1]["subject"].endswith(" · 0 issues · 1 subscription change")
+    assert "later@example.com" in snd.sent[-1]["html"] and "new@example.com" not in snd.sent[-1]["html"]
+    # nothing changed since: nothing to report
+    r5 = go(tmp_path, live, at(date(2026, 11, 10)), [new, later], sender=snd, deliver=False)
+    assert r5.admin is None and len(snd.sent) == 2
+
+
+def test_a_change_made_while_the_admin_run_was_going_is_listed_next_time(tmp_path, live):
+    started = at(SUN) - timedelta(days=1)
+    run = live.start_run(started, dry_run=False, mode="send")
+    sent = started + timedelta(minutes=12)  # the subscribers were read at the start
+    live.record_send(SendRecord(run, ADMIN_PROFILE_ID, "send", sent, "<adm@mail.fake>", 1, "SAS digest health"))
+    live.finish_run(run, sent, "ok", {})
+    assert changes_cutoff(live, at(SUN)) == started
+    during = sub("during", "daily", created=started + timedelta(minutes=5))
+    snd = FakeSender()
+    r = go(tmp_path, live, at(SUN), [during], sender=snd, deliver=False)
+    assert r.admin["status"] == "sent" and "New subscriber: during@example.com" in snd.sent[0]["html"]
+
+
+def test_inactive_records_are_reported_but_never_sent_to(tmp_path, live, feed):
+    feed["s"] = [item(1, "cloud:2")]
+    a = sub("a", "daily")
+    gone = InactiveRecord("uid-gone", "gone@example.org", at(SUN) - timedelta(hours=10))
+    snd = FakeSender()
+    r = go(tmp_path, live, at(SUN), LoadResult((a,), inactive=(gone,)), sender=snd)
+    assert statuses(r) == {"a": ("welcome", "sent", 1)}
+    assert snd.to() == [[a.email], [ADMIN]] and r.stats["delivery"]["subscribers"] == 1
+    assert "Cancelled: gone@example.org" in snd.sent[-1]["html"]
+    assert "gone@example.org" not in snd.sent[0]["html"] + snd.sent[0]["text"]
+
+
+def test_a_preview_shows_the_subscription_link_and_builds_no_admin_email(tmp_path, live, feed):
+    feed["s"] = [item(1, "cloud:2")]
+    w = replace(sub("w", "weekly", created=at(SUN) - timedelta(days=1)), lang="he")
+    snd = FakeSender()
+    r = go(tmp_path, live, at(SUN), [w], mode="preview", sender=snd, preview_as="w")
+    assert snd.to() == [[ADMIN]] and r.admin is None
+    assert 'href="https://sas-digest-subscribe.web.app"' in snd.sent[0]["html"]
+    assert "https://sas-digest-subscribe.web.app" in snd.sent[0]["text"].splitlines()

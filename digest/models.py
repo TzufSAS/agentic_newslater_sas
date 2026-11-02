@@ -1,8 +1,9 @@
-"""Data model handed to the composer: subscriber issues, the admin report and source alerts."""
+"""Data model handed to the composer: subscriber issues, the admin report, source alerts and
+subscription changes."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from collections.abc import Mapping
 from datetime import date, datetime
 from typing import Literal
@@ -51,8 +52,32 @@ class Issue:
 
 
 @dataclass(frozen=True)
+class SubscriptionChange:
+    """A subscriber record that changed since the last admin email (``subscribers.changes_since``).
+
+    ``email`` is the one deliberate exception to the address rule: the admin chose to see who
+    signed up, changed or cancelled, so the admin email names them by address. It goes only into
+    the message sent to ADMIN_EMAIL: never into ``repr()``, logs, the DB, run stats, exception
+    text or out/ files (``deliver.send_admin`` scrubs it from its copies)."""
+
+    # new: created_at after the cut-off; cancelled: inactive and updated_at after it; updated:
+    # active, updated_at after it and created before it (an edit or a resubscribe: without a
+    # snapshot of the old record the two look the same)
+    kind: Literal["new", "updated", "cancelled"]
+    at: datetime  # created_at for "new", else updated_at (tz-aware UTC)
+    uid: str
+    email: str | None = field(default=None, repr=False)  # None: an inactive record without a valid address
+    # The current settings; not given for "cancelled".
+    cadence: str | None = None
+    lang: str | None = None
+    topics: tuple[str, ...] = ()  # the chosen ids (Subscriber.choices)
+
+
+@dataclass(frozen=True)
 class AdminReport:
-    """The operator's health email: source alerts and subscriber-side problems, never an address."""
+    """The operator's health email: source alerts, subscriber-side problems and subscription
+    changes. Problems and failed sends name a uid or profile_id, never an address; the changes
+    are the one place a subscriber's address appears (see SubscriptionChange)."""
 
     run_date: date
     run_id: int
@@ -61,3 +86,5 @@ class AdminReport:
     failed: tuple[tuple[str, str], ...]  # (profile_id, error) of subscriber sends that failed
     subscribers_error: str | None  # the subscriber source could not be read
     counts: Mapping[str, int]  # e.g. {"subscribers": n, "due": n, "sent": n, "empty": n, "failed": n}
+    changes: tuple[SubscriptionChange, ...] = ()  # oldest first
+    changes_since: datetime | None = None  # the cut-off the changes were found against

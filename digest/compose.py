@@ -9,7 +9,13 @@ All item text originates from scraped pages and is untrusted:
     extra lines into the plain-text version.
 
 Subscriber issues (`render_issue`) and the admin health email (`render_admin`)
-follow the same rules and share row macros / a page layout.
+follow the same rules and share row macros / a page layout. Every issue's footer
+links to the subscription page (SUBSCRIPTION_URL), where the reader changes their
+topics, cadence or language, or unsubscribes.
+
+Addresses: an issue holds none of the subscriber's own. The admin email names the
+subscribers in its list of subscription changes by address (the admin chose that;
+only ADMIN_EMAIL receives it), see models.SubscriptionChange.
 """
 
 from __future__ import annotations
@@ -24,11 +30,14 @@ from zoneinfo import ZoneInfo
 
 from jinja2 import Environment, PackageLoader, StrictUndefined, select_autoescape
 
-from digest.models import AdminReport, Issue, IssueItem, SourceAlert
+from digest.models import AdminReport, Issue, IssueItem, SourceAlert, SubscriptionChange
 from digest.schedule import period_start
 
 TZ = ZoneInfo("Asia/Jerusalem")
 TEXT_WIDTH = 72
+# The subscription page (web/): readers sign in there by email link to change their topics,
+# cadence or language, or to unsubscribe. Linked from every issue's footer.
+SUBSCRIPTION_URL = "https://sas-digest-subscribe.web.app"
 
 _WS = re.compile(r"\s+")
 _HEBREW = re.compile(r"[\u0590-\u05FF]")
@@ -85,6 +94,7 @@ class _Strings:
     footer: Mapping[str, str]  # by cadence
     footer_topics: str  # {topics}; appended to the footer
     footer_end: str  # appended to the footer when there are no topics
+    manage: str  # the footer line that links to the subscription page (the link follows it)
     attribution: str
     subject_picks: Callable[[int], str]  # welcome
     subject_new: Callable[[int], str]  # regular issues
@@ -131,6 +141,7 @@ _EN = _Strings(
     footer={c: f"You're receiving the {c} SAS digest" for c in _CADENCES},
     footer_topics=" for: {topics}.",
     footer_end=".",
+    manage="Change your topics or frequency, or unsubscribe:",
     attribution="Descriptions written by Claude",
     subject_picks=lambda n: f"{n} {'pick' if n == 1 else 'picks'}",
     subject_new=lambda n: f"{n} new",
@@ -188,6 +199,7 @@ _HE = _Strings(
     },
     footer_topics=", בנושאים: {topics}.",
     footer_end=".",
+    manage="לשינוי הנושאים או התדירות, או לביטול ההרשמה:",
     attribution="התיאורים נכתבו על ידי Claude",
     subject_picks=lambda n: "המלצה אחת" if n == 1 else f"{n} המלצות",
     subject_new=lambda n: "חדש אחד" if n == 1 else f"{n} חדשים",
@@ -436,6 +448,9 @@ def _issue_context(issue: Issue) -> dict:
         "next_line": next_line,
         "admin_email": admin_email,
         "footer": footer,
+        "manage": s.manage,
+        "manage_url": SUBSCRIPTION_URL,
+        "manage_label": SUBSCRIPTION_URL.split("://", 1)[-1].rstrip("/"),
         "attribution": s.attribution if shown else "",
     }
 
@@ -476,6 +491,9 @@ def render_issue(issue: Issue) -> tuple[str, str]:
 # ---------------------------------------------------------------- admin health email
 
 _COUNT_ORDER = ("subscribers", "due", "sent", "empty", "failed")
+_CHANGE_LABELS = {"new": "New subscriber", "updated": "Updated settings", "cancelled": "Cancelled"}
+_LANG_NAMES = {"en": "English", "he": "Hebrew"}
+_MAX_CHANGE_TOPICS = 6
 
 
 @dataclass
@@ -503,6 +521,30 @@ def _admin_alert_line(a: SourceAlert) -> str:
     return f"{v['headline']}: {v['detail']}" if v["detail"] else v["headline"]
 
 
+def _local_time(dt: datetime) -> str:
+    """"Fri 30 Oct 07:16", in Jerusalem time."""
+    local = _local(dt)
+    return f"{_day_label(local.date())} {local:%H:%M}"
+
+
+def _change_line(c: SubscriptionChange) -> str:
+    """"Fri 30 Oct 07:16 · New subscriber: dana@example.com (daily, Hebrew; topics: cloud, sas-ram)".
+    A cancellation shows no settings; an inactive record without a valid address is named by uid."""
+    who = _clean(c.email) or f"subscriber {_clean(c.uid)}"
+    line = f"{_local_time(c.at)} · {_CHANGE_LABELS.get(c.kind, _clean(c.kind))}: {who}"
+    if c.kind == "cancelled":
+        return line
+    settings = [_clean(c.cadence), _LANG_NAMES.get(c.lang or "", _clean(c.lang))]
+    topics = [_clean(t) for t in c.topics]
+    shown = ", ".join(topics[:_MAX_CHANGE_TOPICS])
+    if len(topics) > _MAX_CHANGE_TOPICS:
+        shown += f" +{len(topics) - _MAX_CHANGE_TOPICS} more"
+    details = ", ".join(x for x in settings if x)
+    if shown:
+        details += f"; topics: {shown}" if details else f"topics: {shown}"
+    return f"{line} ({details})" if details else line
+
+
 def _admin_sections(r: AdminReport) -> list[_LineSection]:
     sections: list[_LineSection] = []
     if r.subscribers_error:
@@ -518,12 +560,22 @@ def _admin_sections(r: AdminReport) -> list[_LineSection]:
     if r.alerts:
         sections.append(_LineSection(
             "Source alerts", [_admin_alert_line(a) for a in r.alerts]))
+    if r.changes:
+        since = f" since {_local_time(r.changes_since)}" if r.changes_since is not None else ""
+        sections.append(_LineSection(
+            f"Subscription changes{since}", [_change_line(c) for c in r.changes]))
     return sections
 
 
 def admin_subject(report: AdminReport) -> str:
+    """"SAS digest health · Sun 25 Oct · 2 issues", plus " · 3 subscription changes" when there
+    are any (never an address)."""
     n = _admin_issue_count(report)
-    return f"SAS digest health · {_day_label(report.run_date)} · {n} {'issue' if n == 1 else 'issues'}"
+    subject = f"SAS digest health · {_day_label(report.run_date)} · {n} {'issue' if n == 1 else 'issues'}"
+    if report.changes:
+        k = len(report.changes)
+        subject += f" · {k} subscription {'change' if k == 1 else 'changes'}"
+    return subject
 
 
 def render_admin(report: AdminReport) -> tuple[str, str]:

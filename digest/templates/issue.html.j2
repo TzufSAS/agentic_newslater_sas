@@ -28,7 +28,9 @@
 {% endfor %}
 {% endblock %}
 {% block footer %}
-{{ footer }}{% if attribution %}<br>
+{{ footer }}<br>
+{# The subscription page link; in a Hebrew line the address is an LTR island. #}
+{{ manage }} {% if rtl %}<span dir="ltr">{% endif %}<a href="{{ manage_url }}" style="color:#6b7280;text-decoration:underline;">{{ manage_label }}</a>{% if rtl %}</span>{% endif %}{% if attribution %}<br>
 {{ attribution }}{% endif %}
 
 {% endblock %}

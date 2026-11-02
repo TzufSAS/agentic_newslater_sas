@@ -45,7 +45,8 @@ source fails (shown as an alert in the digest) and the others still run.
   without it counts as English), `created_at` (timestamp), `active` (boolean), `updated_at` (timestamp,
   set whenever the subscriber edits, cancels or resubscribes on the page), and an optional admin-only
   `profile_id`. `profile_id` is what the database, logs and `out/` use to name a person (default:
-  `fb-` + a hash of the document id), so addresses never leave the email itself. A bad record is skipped with a
+  `fb-` + a hash of the document id), so addresses never leave the email itself (the one exception: the admin
+  email lists subscription changes by address). A bad record is skipped with a
   line in the admin email; it never stops the others. Two records with the same email are one person (the oldest
   wins).
 - **Topics**: `topics.yaml` is the taxonomy people choose from and Claude scores every item against. Ids are
@@ -96,8 +97,11 @@ uv run python -m digest run --subscribers file:subs.yaml              # send to 
   read), else collects once. A plain `run` delivers on any send day, whatever the time; on
   Fri/Sat it only collects.
 - Admin email (`ADMIN_EMAIL`): source alerts, subscriber-record problems, failed or deferred
-  sends. Always sent for failed/deferred sends and unreadable subscribers; for alerts and
-  problems at most once per local day. Subscriber emails never contain alerts.
+  sends, and the subscription changes (new, updated settings, cancelled; by email address) since
+  the start of the run that sent the last admin email, or of the last 7 days when there is none (a dry-run DB).
+  Always sent for failed/deferred sends and unreadable subscribers; for alerts, problems and
+  changes at most once per local day (changes it leaves out go into the next one). Subscriber
+  emails never contain alerts; each one's footer links to the subscription page.
 - `DIGEST_DEADLINE_S`: seconds after start from which no new email is started (the rest are
   `deferred` and caught up by the next run). Unset = no deadline; the workflow sets 1200 (20 min).
 
@@ -120,7 +124,8 @@ Other options: `--sources sources.yaml`, `--topics topics.yaml`, `--db PATH`, `-
 - Exit code: 0 ok/partial/skipped, 1 failed (every source failed, every due send failed,
   subscribers unreadable on a send run, preview failed), 2 usage/config errors.
 - Email addresses are never written to SQLite, `runs.jsonl`, run stats, `out/` or logs:
-  subscribers are named by `profile_id` (in `out/` the admin address reads `ADMIN_EMAIL`).
+  subscribers are named by `profile_id` (in `out/` the admin address reads `ADMIN_EMAIL`, and the
+  addresses in the admin email's subscription changes read `SUBSCRIBER_EMAIL`).
 
 Output: `out/<local date>-r<run id>/<profile_id>-<kind>.{html,txt}` (plus `admin.*` and
 `<profile_id>-<kind>-preview.*`), and one JSON line per run in `logs/runs.jsonl` (mode,
@@ -324,10 +329,10 @@ not in `topics.yaml` or an invalid cadence or language, so fix such a document i
   array (or remove it). It adds GitHub commits on the subjects they already chose, so the array
   must still hold at least one other topic id; a record with only `github` is skipped with a line
   in the admin email. Their footer then lists "GitHub code updates".
-- **Unsubscribe**: the subscriber can cancel on the page, which sets `active` to `false`; the page
-  then offers to resubscribe (`active` back to `true`, same choices). Or set `active` to `false` in the
-  console (the record and the person's history stay), or delete the document. The page cannot
-  delete a document.
+- **Unsubscribe**: the subscriber can cancel on the page (every email's footer links to it), which
+  sets `active` to `false`; the page then offers to resubscribe (`active` back to `true`, same
+  choices). Or set `active` to `false` in the console (the record and the person's history stay),
+  or delete the document. The page cannot delete a document.
 - **Topic ids**: the `id:` values in [`topics.yaml`](topics.yaml). A group id subscribes to all of its
   sub-topics: `ai-agents`, `viya-releases`, `viya-integrations`, `customer-use-cases`, `ml-mlops`,
   `sas-programming`, `viya-admin`, `learning-events`. `github` is not a subject but the GitHub
@@ -339,7 +344,9 @@ not in `topics.yaml` or an invalid cadence or language, so fix such a document i
 - **Logs and history**: the Actions run (summary by profile_id; never an address); its artifact
   (14 days: each issue's HTML and `admin.html`); the `state` branch (`runs.jsonl`, `digest.db`).
 - **The admin email** (`ADMIN_EMAIL`): source alerts, bad subscriber records, failed or deferred
-  sends, and "could not read the subscribers". It is only sent when something needs attention.
+  sends, "could not read the subscribers", and who signed up, changed settings or cancelled since
+  the last admin email (by email address, so do not forward it). It is only sent when something
+  needs attention or changed. An edit and a resubscribe both show as "Updated settings".
 - **Deploying the subscription page** (after editing `topics.yaml` or `web/`): regenerate the
   derived files, commit them (CI fails on stale ones), then from `web/` deploy. The first time on a
   machine, `npx --yes firebase-tools@15.34.0 login`.

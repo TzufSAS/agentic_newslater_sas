@@ -426,6 +426,8 @@ def test_if_due_local_date_not_utc_date(cli_env):
     (date(2026, 7, 15), datetime(2026, 7, 15, 3, 15, tzinfo=UTC), datetime(2026, 7, 15, 4, 15, tzinfo=UTC)),  # IDT
 ])
 def test_if_due_crons_in_winter_and_summer(cli_env, day, early, sends):
+    # signed up well before ``day`` (else they are a new subscriber for the admin email too)
+    cli_env.subs.write_text(ONE_DAILY.replace("2026-09-01", "2025-09-01"))
     assert cli_env("--if-due", at=early) == 0  # 06:15 local: too early
     assert cli_env.sender.sent == []
     assert cli_env("--if-due", at=sends) == 0  # 07:15 local
@@ -684,7 +686,10 @@ def test_cli_dry_run_end_to_end_with_the_fixture_subscribers(cli_env, tmp_path, 
     assert sorted(p.name for p in run_dir.iterdir()) == sorted(
         [f"{p}-welcome.{ext}" for p in (daily, weekly, monthly, "tzuf") for ext in ("html", "txt")]
         + ["admin.html", "admin.txt"])
-    assert "subscriber uid-malformed-1" in (run_dir / "admin.txt").read_text()
+    admin_text = (run_dir / "admin.txt").read_text()
+    assert "subscriber uid-malformed-1" in admin_text
+    # the changes of the last 7 days (no admin email in a dry-run DB), addresses replaced
+    assert "Updated settings: SUBSCRIBER_EMAIL" in admin_text and "Cancelled: SUBSCRIBER_EMAIL" in admin_text
     with Store(tmp_path / "dry-run.db") as s:
         assert {(i.profile_id, i.kind, i.status) for i in s.issues()} == {
             (p, "welcome", "dry-run") for p in (daily, weekly, monthly, "tzuf")}
@@ -760,6 +765,12 @@ def test_no_email_address_is_ever_stored_logged_or_written(cli_env, tmp_path, ca
     # the addresses really were used, as To: only
     to = {r.lower() for m in cli_env.sender.sent for r in m["recipients"]}
     assert {"dana@example.com", "noam.levi@example.org", "ron@example.com", "admin-owner@example.com", ADMIN} <= to
+    # the one exception: the admin email names the subscription changes by address (the fixture's
+    # weekly reader changed settings and the inactive one cancelled within the last 7 days)
+    admin = [m for m in cli_env.sender.sent if m["subject"].startswith("SAS digest health")]
+    assert [m["recipients"] for m in admin] == [[ADMIN]] and "subscription changes" in admin[0]["subject"]
+    assert "Noam.Levi@Example.org" in admin[0]["html"] and "gone@example.org" in admin[0]["html"]
+    assert all("gone@example.org" not in m["html"] + m["text"] for m in cli_env.sender.sent if m not in admin)
 
     def leaks(blob: str) -> list[str]:
         low = blob.lower()
