@@ -22,3 +22,10 @@ web/node_modules/
 firebase-debug.log*
 firestore-debug.log*
 web/.firebase/
+
+# Source-error investigator (the investigate job in .github/workflows/digest.yml): its input,
+# output and HTTP dumps. Ignored so that nothing in it can end up in a fix commit.
+.investigation/
+
+# Personal Claude Code permissions: never commit them (CI would load them)
+.claude/settings.local.json

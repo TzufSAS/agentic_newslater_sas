@@ -1,4 +1,10 @@
-"""Source contract: RawItem, FetchResult, SourceConfig, Fetcher protocol and registry."""
+"""Source contract: RawItem, FetchResult, SourceConfig, Fetcher protocol and registry.
+
+``run_fetcher`` runs each attempt (the primary, then the fallback) under a
+digest.diagnostics.HttpRecorder and keeps what it saw in ``FetchResult.attempts``: the fetcher,
+the error and its traceback, and the HTTP requests made. The pipeline and ``fetch`` turn those
+into error records for the investigator (errors.json); alerts and stats never include them.
+"""
 from __future__ import annotations
 
 import time
@@ -7,6 +13,8 @@ from datetime import datetime
 from typing import Any, ClassVar, Protocol
 
 import pydantic
+
+from digest.diagnostics import HttpRecorder, attempt_record, format_traceback
 
 SNIPPET_MAX = 800
 
@@ -48,6 +56,10 @@ class FetchResult:
     # Set by run_fetcher when the primary failed and the fallback produced this (ok) result.
     fallback_used: bool = False
     primary_error: str | None = None
+    # One dict per attempt run_fetcher made (primary, then fallback), see
+    # digest.diagnostics.attempt_record: fetcher label, ok, error, traceback, warnings, the HTTP
+    # requests (capped). For error records only; never part of the run stats.
+    attempts: list[dict] = field(default_factory=list)
 
 
 class SourceConfig(pydantic.BaseModel):
@@ -96,30 +108,44 @@ def register(fetcher_cls):
 
 
 def _run_one(source: SourceConfig, since: datetime) -> FetchResult:
-    """Look up FETCHERS[source.type]; call fetch(); time it; never raises. No fallback handling."""
+    """Look up FETCHERS[source.type]; call fetch(); time it; never raises. No fallback handling.
+
+    The fetch runs under an HttpRecorder; ``attempts`` gets this one attempt (with the
+    traceback when fetch raised)."""
     start = time.monotonic()
+    label = _fetcher_label(source.type, getattr(source, "scraper", None))
     fetcher = FETCHERS.get(source.type)
     if fetcher is None:
-        return FetchResult(
+        result = FetchResult(
             source_id=source.id,
             items=[],
             ok=False,
             error=f"UnknownSourceType: no fetcher registered for type {source.type!r}",
             duration_s=time.monotonic() - start,
         )
-    try:
-        result = fetcher.fetch(source, since)
-    except Exception as e:  # noqa: BLE001 - contract: never raise
-        calls = getattr(e, "calls", None)  # Claude calls made before the failure still cost money
-        return FetchResult(
-            source_id=source.id,
-            items=[],
-            ok=False,
-            error=f"{type(e).__name__}: {e}",
-            duration_s=time.monotonic() - start,
-            calls=list(calls) if isinstance(calls, list) else [],
-        )
-    result.duration_s = time.monotonic() - start
+        result.attempts = [attempt_record(label, ok=False, error=result.error, traceback=None, events=[],
+                                          duration_s=result.duration_s)]
+        return result
+    with HttpRecorder(label) as rec:
+        try:
+            result = fetcher.fetch(source, since)
+        except Exception as e:  # noqa: BLE001 - contract: never raise
+            calls = getattr(e, "calls", None)  # Claude calls made before the failure still cost money
+            result = FetchResult(
+                source_id=source.id,
+                items=[],
+                ok=False,
+                error=f"{type(e).__name__}: {e}",
+                duration_s=time.monotonic() - start,
+                calls=list(calls) if isinstance(calls, list) else [],
+            )
+            result.attempts = [attempt_record(label, ok=False, error=result.error, traceback=format_traceback(e),
+                                              events=rec.events, duration_s=result.duration_s)]
+            return result
+        result.duration_s = time.monotonic() - start
+        result.attempts = [attempt_record(label, ok=result.ok, error=result.error, traceback=None,
+                                          events=rec.events, duration_s=result.duration_s,
+                                          warnings=result.warnings)]
     return result
 
 
@@ -173,7 +199,7 @@ def run_fetcher(source: SourceConfig, since: datetime) -> FetchResult:
     ``fallback_used=True``, ``primary_ok=False`` and ``primary_error`` set; its warnings are only
     the fallback's own, so a working fallback alone raises no alert (the pipeline alerts once the
     primary has been down for ``fallback_alert_after_days``). If the fallback fails too the result
-    is not ok and carries both errors. Claude calls of both attempts are kept.
+    is not ok and carries both errors. Claude calls and ``attempts`` of both are kept.
     """
     start = time.monotonic()
     result = _run_one(source, since)
@@ -183,22 +209,26 @@ def run_fetcher(source: SourceConfig, since: datetime) -> FetchResult:
 
     primary_label = _fetcher_label(source.type, getattr(source, "scraper", None))
     primary_error = result.error or "unknown error"
+    fb_label = _fetcher_label(
+        str(source.fallback.get("type")), source.fallback.get("scraper")
+    )
     try:
         fb_source = _fallback_source(source)
     except Exception as e:  # noqa: BLE001 - a bad fallback config must not raise either
         fb = FetchResult(source_id=source.id, items=[], ok=False, error=f"invalid fallback config: {e}")
+        fb.attempts = [attempt_record(fb_label, ok=False, error=fb.error, traceback=format_traceback(e),
+                                      events=[], duration_s=0.0)]
     else:
         fb = _run_one(fb_source, since)
-    fb_label = _fetcher_label(
-        str(source.fallback.get("type")), source.fallback.get("scraper")
-    )
     calls = list(result.calls) + list(fb.calls)
+    attempts = list(result.attempts) + list(fb.attempts)
 
     if fb.ok:
         fb.primary_ok = False
         fb.fallback_used = True
         fb.primary_error = primary_error
         fb.calls = calls
+        fb.attempts = attempts
         fb.source_id = source.id
         fb.duration_s = time.monotonic() - start
         return fb
@@ -210,4 +240,5 @@ def run_fetcher(source: SourceConfig, since: datetime) -> FetchResult:
         duration_s=time.monotonic() - start,
         calls=calls,
         primary_ok=False,
+        attempts=attempts,
     )

@@ -1,0 +1,15 @@
+# Test registry for the source-error investigator: one deliberately broken source and one healthy one.
+# Used by the end-to-end checks (and tests/test_fetch_cmd.py, which fakes the HTTP):
+#   python -m digest fetch --sources tests/fixtures/sources_broken.yaml --all --dump out/dump
+#   python -m digest run --dry-run --no-enrich --sources tests/fixtures/sources_broken.yaml --errors-json out/errors.json
+#   gh workflow run digest.yml -f mode=dry-run -f sources=tests/fixtures/sources_broken.yaml -f investigate=true
+# broken-feed: an rss source pointed at an HTML page (a YouTube channel page, which answers 200 from
+#   GitHub's runners, see sources.yaml), so the real rss fetcher fails with "not a feed" (no
+#   retries: it is not a transient error). A config error in this registry, on purpose.
+# yt-davidweik: a copy of the cheap, healthy YouTube source in sources.yaml (one channel page), so a
+#   run with this registry is "partial", not "failed". Keep it in step with sources.yaml.
+defaults: {lookback_days: 1, silent_after_days: 14}
+
+sources:
+  - {id: broken-feed, name: Broken feed (test), type: rss, url: "https://www.youtube.com/@SASSoftware/about"}
+  - {id: yt-davidweik, name: David Weik (YouTube), type: scraper, scraper: youtube_page, url: "https://www.youtube.com/@DavidWeik/videos", silent_after_days: 60, fallback: {type: rss, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCnWSs3FDzdvJF8G4HuiteAw"}}

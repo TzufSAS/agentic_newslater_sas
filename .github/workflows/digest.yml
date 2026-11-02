@@ -13,6 +13,24 @@ name: Daily digest
 # Only `main` is production. A run from any other ref may be a dry-run or a preview and never
 # pushes state (see "Check mode and inputs" and "Save state"), so a branch can be tried out
 # against the live subscriber list without sending to anyone or touching the saved database.
+#
+# Source-error investigator. When a run had source errors (failed or degraded sources, written
+# by `run --errors-json`), three more jobs follow the digest:
+#   digest -> investigate -> publish-issues / publish-pr
+# - investigate: Claude Code (anthropics/claude-code-action) runs the skill
+#   /investigate-source-errors on the run's errors.json. It holds a read-only GITHUB_TOKEN and
+#   no digest secrets, can't send email (DIGEST_DRY_RUN=1) and can't push. It reproduces each
+#   error with the read-only `digest fetch`, commits fixes on local auto-fix/* branches (pr mode
+#   only) and writes .investigation/out/actions.json: the issues, comments and PRs it asks for.
+# - publish-issues / publish-pr: scripts/publish_investigation.py validates that file (titles,
+#   headings, branch names, touched paths) and does every GitHub write; nothing else can.
+# It runs after scheduled and send runs on main, and after a manual run with investigate=true.
+# Settings:
+# - AUTO_FIX_MODE (repo variable): unset or `report` = issues and comments only (the agent has
+#   no edit or commit tools and publish-pr never runs); `pr` = code fixes become pull requests.
+#   Runs from any ref other than main are always `report`.
+# - FIXER_MODEL (repo variable): the investigator's model; unset = claude-sonnet-5-5.
+# - FIXER_ANTHROPIC_API_KEY (secret): the investigator's own API key, separate from the digest's.
 on:
   schedule:
     - cron: "15 4 * * *"
@@ -40,20 +58,40 @@ on:
         description: "preview only: the subscriber to preview (profile id, uid or email); the preview goes to ADMIN_EMAIL only"
         type: string
         default: ""
+      sources:
+        description: "The source registry: sources.yaml, or tests/fixtures/<name>.yaml with mode=dry-run only (e.g. tests/fixtures/sources_broken.yaml to try the investigator)"
+        type: string
+        default: "sources.yaml"
+      investigate:
+        description: "Run the source-error investigator after this manual run if it had source errors. Scheduled and send runs on main always do; runs from other branches only ever report"
+        type: boolean
+        default: false
 
-# Never run two digests at once (cron + manual, or two crons): a second run waits for the
-# first, including its state push, and then sees the updated state.
-concurrency:
-  group: digest
-  cancel-in-progress: false
-
-permissions:
-  contents: write # push the SQLite DB to the `state` branch
+# No workflow-level `permissions` or `concurrency`: each job declares its own, so the
+# investigator jobs get only the token scopes they need and never hold up the next digest.
 
 jobs:
   digest:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    # Never run two digests at once (cron + manual, or two crons): a second run's digest job
+    # waits for the first, including its state push, and then sees the updated state. On the
+    # job, not the workflow, so a run's investigator jobs don't keep the next digest waiting.
+    concurrency:
+      group: digest
+      cancel-in-progress: false
+    permissions:
+      contents: write # push the SQLite DB to the `state` branch
+    outputs:
+      # 'true' when out/errors.json lists at least one source error (see "Errors for the
+      # investigator"); the investigate job runs only then.
+      has_errors: ${{ steps.errors.outputs.has_errors }}
+      # The name of the errors artifact: read by the investigate job, so a "Re-run failed jobs"
+      # (a new run_attempt) still finds the artifact this job uploaded.
+      errors_artifact: ${{ steps.errors.outputs.artifact }}
+      # The registry this run used (validated in "Check mode and inputs"): the investigator
+      # reproduces and publishes against the same one.
+      sources: ${{ steps.inputs.outputs.sources }}
     env:
       STATE_BRANCH: state
       # "scheduled" = send with --if-due; otherwise the manual choice.
@@ -62,16 +100,18 @@ jobs:
       # 'true' only for runs of main. Everything else is a trial run: dry-run or preview only,
       # and nothing is pushed to the state branch.
       IS_MAIN: ${{ github.ref == 'refs/heads/main' }}
-      # The two free-text inputs reach the shell only through these variables, never pasted
-      # into a script with the expression syntax (that would let an input inject commands).
-      # Scheduled runs and the cron backups always read the live list.
+      # The free-text inputs reach the shell only through these variables, never pasted into a
+      # script with the expression syntax (that would let an input inject commands).
+      # Scheduled runs and the cron backups always read the live list and sources.yaml.
       DIGEST_SUBSCRIBERS: ${{ github.event_name == 'workflow_dispatch' && inputs.subscribers || 'firestore' }}
       PREVIEW_AS: ${{ github.event_name == 'workflow_dispatch' && inputs.as || '' }}
+      DIGEST_SOURCES: ${{ github.event_name == 'workflow_dispatch' && inputs.sources || 'sources.yaml' }}
 
     steps:
       # Before anything is installed: refuse a combination that must never run. The error text
       # never echoes an input value (they are free text).
       - name: Check mode and inputs
+        id: inputs
         run: |
           set -euo pipefail
           case "$MODE" in
@@ -95,6 +135,19 @@ jobs:
               exit 1
               ;;
           esac
+          # The registry: sources.yaml, or a test registry in tests/fixtures (dry runs only).
+          fixture_registry='^tests/fixtures/[A-Za-z0-9_-]+\.yaml$'
+          if [ "$DIGEST_SOURCES" != "sources.yaml" ]; then
+            if ! [[ "$DIGEST_SOURCES" =~ $fixture_registry ]]; then
+              echo "::error::The sources input must be 'sources.yaml' or 'tests/fixtures/<name>.yaml' (the latter only with mode=dry-run)."
+              exit 1
+            fi
+            if [ "$MODE" != "dry-run" ]; then
+              echo "::error::A test source registry (tests/fixtures/) is only allowed with mode=dry-run. Use sources=sources.yaml."
+              exit 1
+            fi
+          fi
+          echo "sources=$DIGEST_SOURCES" >> "$GITHUB_OUTPUT"
           if [ "$MODE" = "preview" ] && [ -z "$PREVIEW_AS" ]; then
             echo "::error::mode=preview needs the 'as' input: the profile id, uid or email of the subscriber to preview."
             exit 1
@@ -210,10 +263,16 @@ jobs:
           # debug=true: scrapers save the pages they rendered to out/debug (public pages only;
           # part of the artifact upload below). Empty = off.
           DIGEST_DEBUG_DIR: ${{ github.event_name == 'workflow_dispatch' && inputs.debug && 'out/debug' || '' }}
-          # DIGEST_SUBSCRIBERS (the subscriber source) and PREVIEW_AS come from the job env.
+          # The email kill switch for dry runs: any non-empty value makes the sender refuse,
+          # on top of --dry-run never building one. Empty = off.
+          DIGEST_DRY_RUN: ${{ env.MODE == 'dry-run' && '1' || '' }}
+          # DIGEST_SUBSCRIBERS (the subscriber source), DIGEST_SOURCES (the registry) and
+          # PREVIEW_AS come from the job env.
         run: |
           set -euo pipefail
-          args=(run --db data/digest.db --log logs/runs.jsonl --out out)
+          # --errors-json: one record per failed or degraded source, for the investigator
+          # (written on every run; its list is empty when there were none).
+          args=(run --db data/digest.db --log logs/runs.jsonl --out out --sources "$DIGEST_SOURCES" --errors-json out/errors.json)
           case "$MODE" in
             scheduled) args+=(--if-due) ;;
             send) ;;
@@ -231,6 +290,45 @@ jobs:
             args+=("--as=$PREVIEW_AS")
           fi
           uv run --frozen python -m digest "${args[@]}"
+
+      # Whether the investigate job has anything to do. Runs even if the digest step failed (its
+      # source errors are still worth a look), but not after a failed restore, when nothing was
+      # fetched. A missing errors.json is normal when the run stopped before writing it.
+      - name: Errors for the investigator
+        id: errors
+        if: always() && steps.restore.outcome == 'success'
+        run: |
+          set -euo pipefail
+          echo "artifact=errors-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          count=0
+          if [ -s out/errors.json ]; then
+            if ! count="$(jq '.errors | if type == "array" then length else error("errors is not a list") end' out/errors.json 2> /dev/null)"; then
+              echo "::warning::out/errors.json could not be read as errors JSON; no investigation."
+              count=0
+            fi
+          else
+            echo "::warning::No out/errors.json (normal when the run stopped before writing it); no investigation."
+          fi
+          case "$count" in
+            '' | *[!0-9]*) count=0 ;;
+          esac
+          if [ "$count" -gt 0 ]; then
+            echo "has_errors=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::$count source error record(s) in out/errors.json for the investigator."
+          else
+            echo "has_errors=false" >> "$GITHUB_OUTPUT"
+            echo "No source errors for the investigator."
+          fi
+
+      # Its own small artifact, so the investigate job downloads errors.json and nothing else.
+      - name: Upload errors for the investigator
+        if: always() && steps.errors.outputs.has_errors == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.errors.outputs.artifact }}
+          path: out/errors.json
+          retention-days: 14
+          if-no-files-found: error
 
       # Runs even if the digest step failed (a failed send still fetched and enriched items,
       # and the run history matters), but only when the restore step succeeded, so a broken
@@ -297,3 +395,465 @@ jobs:
             logs/runs.jsonl
           retention-days: 14
           if-no-files-found: ignore
+
+  # The source-error investigator (see the header). Its token reads the code, issues and PRs and
+  # writes nothing; its only secret is its own Anthropic key (no email, Firebase or digest
+  # secrets). Whatever it wants done on GitHub goes into .investigation/out/actions.json, which
+  # the publish jobs validate and carry out.
+  investigate:
+    needs: digest
+    # After a run with source errors, including a failed run (not a cancelled one): scheduled,
+    # cron and send runs on main, and any manual run with investigate=true.
+    if: ${{ !cancelled() && needs.digest.outputs.has_errors == 'true' && ((github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.mode == 'scheduled' || inputs.mode == 'send')) || inputs.investigate) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # One investigation at a time: a second one waits, and then sees the first one's issues.
+    concurrency:
+      group: investigate
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: read # earlier investigator issues
+      pull-requests: read # and PRs
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+      sources: ${{ steps.mode.outputs.sources }}
+      has_actions: ${{ steps.collect.outputs.has_actions }}
+      investigation_artifact: ${{ steps.collect.outputs.artifact }}
+    env:
+      # report (also when the variable is unset) or pr. Runs from other refs always report.
+      AUTO_FIX_MODE: ${{ github.ref == 'refs/heads/main' && vars.AUTO_FIX_MODE || 'report' }}
+      # The digest's registry (sources.yaml, or a tests/fixtures one on a dry run), checked again
+      # in "Check investigator mode" before it reaches the prompt.
+      DIGEST_SOURCES: ${{ needs.digest.outputs.sources || 'sources.yaml' }}
+      # The email kill switch: the sender refuses, whatever the agent runs.
+      DIGEST_DRY_RUN: "1"
+      # The investigator's model (repo variable FIXER_MODEL), for the key check and the agent.
+      FIXER_MODEL: ${{ vars.FIXER_MODEL || 'claude-sonnet-5-5' }}
+      # The agent's tools, as Claude Code permission rules (comma-separated, no spaces after the
+      # commas). A deny rule beats any allow, including the skill's allowed-tools.
+      # "Check investigator mode" combines them:
+      #   report: allowed ALLOW_COMMON;            denied DENY_COMMON + DENY_REPORT
+      #   pr:     allowed ALLOW_COMMON + ALLOW_PR; denied DENY_COMMON
+      # ALLOW_COMMON: read the code, reproduce with `digest fetch`, run the tests, read the git
+      # history and the investigator's issues and PRs; write only in .investigation/.
+      TOOLS_ALLOW_COMMON: "Read,Glob,Grep,Bash(uv run --frozen python -m digest fetch *),Bash(uv run --frozen pytest *),Bash(git status*),Bash(git diff *),Bash(git log *),Bash(git show *),Bash(sleep *),Bash(jq *),Bash(gh issue list *),Bash(gh issue view *),Bash(gh pr list *),Bash(gh pr view *),Edit(./.investigation/**)"
+      # ALLOW_PR: edit the code and commit the fix on a local auto-fix/* branch.
+      TOOLS_ALLOW_PR: "Edit,Bash(git switch *),Bash(git add *),Bash(git commit *)"
+      # DENY_COMMON: no web and no raw API calls, never push, never `digest run` (it can send),
+      # and never the workflows, Claude's own config or the dependencies.
+      TOOLS_DENY_COMMON: "WebFetch,WebSearch,Bash(curl *),Bash(wget *),Bash(gh api *),Bash(git push *),Bash(uv run python -m digest run *),Bash(uv run --frozen python -m digest run *),Edit(./.github/**),Edit(./.claude/**),Edit(./CLAUDE.md),Edit(./.gitmodules),Edit(./pyproject.toml),Edit(./uv.lock)"
+      # DENY_REPORT: report mode commits nothing.
+      TOOLS_DENY_REPORT: "Bash(git commit *),Bash(git add *)"
+
+    steps:
+      # Before anything is installed: an unknown mode fails the job before Claude ever runs.
+      - name: Check investigator mode
+        id: mode
+        run: |
+          set -euo pipefail
+          mode="${AUTO_FIX_MODE:-report}"
+          case "$mode" in
+            report)
+              allowed="$TOOLS_ALLOW_COMMON"
+              denied="$TOOLS_DENY_COMMON,$TOOLS_DENY_REPORT"
+              ;;
+            pr)
+              allowed="$TOOLS_ALLOW_COMMON,$TOOLS_ALLOW_PR"
+              denied="$TOOLS_DENY_COMMON"
+              ;;
+            *)
+              echo "::error::The AUTO_FIX_MODE variable must be 'report' or 'pr' (unset = report)."
+              exit 1
+              ;;
+          esac
+          # The same rule as the digest job's input check: it goes into the prompt.
+          fixture_registry='^tests/fixtures/[A-Za-z0-9_-]+\.yaml$'
+          if [ "$DIGEST_SOURCES" != "sources.yaml" ] && ! [[ "$DIGEST_SOURCES" =~ $fixture_registry ]]; then
+            echo "::error::Unexpected source registry from the digest job."
+            exit 1
+          fi
+          {
+            echo "mode=$mode"
+            echo "sources=$DIGEST_SOURCES"
+            echo "allowed=$allowed"
+            echo "denied=$denied"
+          } >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            echo "Investigator mode: $mode (run on main)"
+          else
+            echo "Investigator mode: $mode (not a run of main: always report)"
+          fi
+
+      # Before the setup: one request with the agent's key and model, so a key that can't be used
+      # (invalid, no credit, no access to the model) stops the job in seconds with the API's own
+      # error, instead of the agent failing after the setup with a one-line summary. It asks for
+      # an agent-sized max_tokens (Claude Code asks for tens of thousands): a 16-token ping passed
+      # on 2026-10-29 while the agent's first request with the same key was refused for credit.
+      # The reply to "ping" is a few tokens, so it costs a fraction of a cent. The key goes only
+      # into a header file only this step reads, never onto a command line or the log.
+      - name: Check the investigator key
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.FIXER_ANTHROPIC_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
+            echo "::error::The FIXER_ANTHROPIC_API_KEY secret is not set."
+            exit 1
+          fi
+          umask 077
+          headers="$(mktemp "$RUNNER_TEMP/key-check-headers.XXXXXX")"
+          response="$(mktemp "$RUNNER_TEMP/key-check-response.XXXXXX")"
+          trap 'rm -f "$headers" "$response"' EXIT
+          printf 'x-api-key: %s\nanthropic-version: 2023-06-01\ncontent-type: application/json\n' "$ANTHROPIC_API_KEY" > "$headers"
+          body="$(jq -cn --arg model "$FIXER_MODEL" '{model: $model, max_tokens: 32000, messages: [{role: "user", content: "Reply with the single word: pong"}]}')"
+          status="$(curl -sS --max-time 120 -o "$response" -w '%{http_code}' -H "@$headers" --data "$body" https://api.anthropic.com/v1/messages || true)"
+          if [ "$status" = "200" ]; then
+            echo "The investigator key works with $FIXER_MODEL."
+            exit 0
+          fi
+          detail="$(jq -r '"\(.error.type // "unknown error"): \(.error.message // "")"' "$response" 2> /dev/null | head -c 300 || true)"
+          echo "::error::The FIXER_ANTHROPIC_API_KEY key was refused for $FIXER_MODEL (HTTP ${status:-none}): ${detail:-no error message}"
+          exit 1
+
+      # The full history: the agent reads `git log`, and the fix branches are bundled against
+      # this run's commit. checkout's persisted credential is this job's read-only token (and
+      # claude-code-action reconfigures git auth with that same token anyway), so it can't push.
+      - name: Check out code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up uv
+        # setup-uv no longer publishes floating major tags after v7; pinned to the v10.3.0 commit.
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          enable-cache: true
+
+      # The same install as the digest job, Playwright included, so that reproducing the SAS
+      # Communities fallback behaves as it did in the run (continue-on-error, as there).
+      - name: Install dependencies
+        run: uv sync --frozen --extra browser
+
+      - name: Get Playwright version
+        id: playwright
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          version="$(awk '$0 == "name = \"playwright\"" { found = 1; next } found && /^version = / { gsub(/[^0-9.]/, "", $3); print $3; exit }' uv.lock)"
+          if [ -z "$version" ]; then
+            echo "::warning::Could not find the playwright version in uv.lock"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright browsers
+        # Needs the version output; skipped (not errored) when the version step failed.
+        if: steps.playwright.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+
+      - name: Install Playwright Chromium
+        continue-on-error: true
+        run: uv run --frozen playwright install --with-deps chromium
+
+      - name: Download the errors
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.digest.outputs.errors_artifact }}
+          path: .investigation/in
+
+      # .investigation/ is git-ignored, so nothing written there can end up in a fix commit.
+      - name: Prepare the investigation folders
+        run: mkdir -p .investigation/out .investigation/dump
+
+      # With CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1, Claude Code runs the agent's Bash commands in
+      # their own PID namespace, so code they run (pytest, a fetcher) can't read the Claude
+      # process's environment, with the Anthropic key in it, through /proc. That needs bubblewrap
+      # and unprivileged user namespaces, which ubuntu-24.04 restricts through AppArmor. The same
+      # setup claude-code-action does itself for untrusted triggers (allowed_non_write_users).
+      - name: Install subprocess isolation
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          for i in 1 2 3; do
+            sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends bubblewrap socat && break
+            echo "apt-get attempt $i failed, retrying..."
+            sleep 5
+          done
+          if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
+      # claude-code-action marks the requests it makes as coming from the GitHub Action
+      # (CLAUDE_CODE_ENTRYPOINT=claude-code-github-action). For this repository's Anthropic
+      # organization the API refuses those requests with "Credit balance is too low", while the
+      # same key and model work from the Agent SDK and the CLI (diagnosed 2026-10-29). So Claude
+      # Code is installed here, the same way and at the same version as the action does it, and
+      # the action gets a wrapper that starts it with the Agent SDK's own default entrypoint,
+      # sdk-ts (the action runs on that SDK). Remove this step and path_to_claude_code_executable
+      # once Anthropic accepts those requests. Keep CLAUDE_CODE_VERSION in step with the version
+      # claude-code-action pins (src/entrypoints/run.ts in its repository).
+      - name: Install Claude Code behind an entrypoint wrapper
+        id: claude
+        env:
+          CLAUDE_CODE_VERSION: "2.1.312"
+        run: |
+          set -euo pipefail
+          for i in 1 2 3; do
+            if curl -fsSL https://claude.ai/install.sh | bash -s -- "$CLAUDE_CODE_VERSION"; then
+              break
+            fi
+            if [ "$i" -eq 3 ]; then
+              echo "::error::Could not install Claude Code $CLAUDE_CODE_VERSION."
+              exit 1
+            fi
+            echo "Install attempt $i failed; retrying..."
+            sleep 5
+          done
+          real="$HOME/.local/bin/claude"
+          "$real" --version
+          wrapper="$RUNNER_TEMP/claude-wrapper/claude"
+          mkdir -p "$(dirname "$wrapper")"
+          cat > "$wrapper" << EOF
+          #!/usr/bin/env bash
+          # Written by "Install Claude Code behind an entrypoint wrapper" (.github/workflows/digest.yml).
+          export CLAUDE_CODE_ENTRYPOINT=sdk-ts
+          exec "$real" "\$@"
+          EOF
+          chmod +x "$wrapper"
+          echo "path=$wrapper" >> "$GITHUB_OUTPUT"
+
+      # The prompt holds only values this workflow controls (a path, the mode, the run URL), never
+      # any error text: the skill reads that from the file, as untrusted data.
+      # show_full_output stays at its default (off) and must stay off: it prints every message
+      # and tool result (fetched pages, dumps, anything a command printed) to the run log. The
+      # action also turns it on when debug logging is enabled, so don't re-run this job with
+      # debug logging.
+      - name: Investigate
+        id: investigate
+        uses: anthropics/claude-code-action@v1
+        env:
+          # Strips the Anthropic key (and other credentials) from the environment of the
+          # agent's Bash subprocesses; Claude Code itself keeps it for its API calls. GitHub
+          # tokens stay, so `gh issue list` works with this job's read-only token.
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
+        with:
+          anthropic_api_key: ${{ secrets.FIXER_ANTHROPIC_API_KEY }}
+          # This job's read-only token instead of a Claude GitHub App token (which could write);
+          # it also means the job needs no id-token permission.
+          github_token: ${{ github.token }}
+          # The wrapper from "Install Claude Code behind an entrypoint wrapper" (see there why).
+          path_to_claude_code_executable: ${{ steps.claude.outputs.path }}
+          prompt: /investigate-source-errors .investigation/in/errors.json ${{ steps.mode.outputs.mode }} ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} ${{ steps.mode.outputs.sources }}
+          claude_args: |
+            --model ${{ env.FIXER_MODEL }}
+            --max-turns 60
+            --allowedTools "${{ steps.mode.outputs.allowed }}"
+            --disallowedTools "${{ steps.mode.outputs.denied }}"
+
+      # The action hides the agent's output (see above), so a failed run would not say why. Print
+      # only the final result: its subtype, turns, cost and the first 500 characters of its text
+      # (e.g. an API error: an invalid key, no credit). Never the transcript: it quotes fetched pages.
+      - name: Why the agent stopped
+        if: always() && steps.investigate.outcome == 'failure'
+        env:
+          EXECUTION_FILE: ${{ steps.investigate.outputs.execution_file }}
+        run: |
+          set -euo pipefail
+          file="${EXECUTION_FILE:-$RUNNER_TEMP/claude-execution-output.json}"
+          if [ ! -s "$file" ]; then
+            echo "::warning::The agent left no execution file."
+            exit 0
+          fi
+          if ! jq -r '
+            [.[]? | select(.type? == "result")] | last // {}
+            | "subtype=\(.subtype // "?") is_error=\(.is_error // "?") turns=\(.num_turns // "?") cost_usd=\(.total_cost_usd // "?")",
+              ((.result // (.errors // [] | join("; ")) // "") | tostring | .[0:500])
+          ' "$file"; then
+            echo "::warning::Could not read the agent's execution file."
+          fi
+
+      # Runs even if the agent failed or ran out of turns: whatever it finished is still worth
+      # publishing (the publish script validates each entry on its own).
+      # - fix branches: only local auto-fix/<name> branches with a valid name and at least one
+      #   commit on top of this run's commit, bundled for publish-pr (which re-checks them)
+      # - actions.json: stamped with base_sha, the commit the fixes must start from
+      # - summary.md: appended to the job summary
+      # Never prints the issue or PR bodies (they quote fetched pages) to the log.
+      - name: Collect the investigation
+        id: collect
+        if: always()
+        run: |
+          set -euo pipefail
+          out=.investigation/out
+          mkdir -p "$out"
+          echo "artifact=investigation-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+          branch_re='^auto-fix/[a-z0-9][a-z0-9-]{0,80}$'
+          kept=()
+          while IFS= read -r branch; do
+            if ! [[ "$branch" =~ $branch_re ]]; then
+              echo "::warning::Not publishing local branch '$branch': not a valid auto-fix/<name> branch name."
+              continue
+            fi
+            ahead="$(git rev-list --count "$GITHUB_SHA..refs/heads/$branch")"
+            if [ "$ahead" -eq 0 ]; then
+              echo "Local branch $branch has no commits beyond $GITHUB_SHA; not bundled."
+              continue
+            fi
+            kept+=("refs/heads/$branch")
+          done < <(git for-each-ref --format='%(refname:lstrip=2)' 'refs/heads/auto-fix/')
+          if [ "${#kept[@]}" -gt 0 ]; then
+            if git bundle create "$out/fixes.bundle" "${kept[@]}" "^$GITHUB_SHA"; then
+              echo "Bundled ${#kept[@]} fix branch(es): ${kept[*]#refs/heads/}"
+            else
+              echo "::warning::git bundle failed; no fix branch will be published."
+              rm -f "$out/fixes.bundle"
+            fi
+          else
+            echo "No fix branches."
+          fi
+
+          has_actions=false
+          if [ -s "$out/actions.json" ]; then
+            tmp="$(mktemp "$RUNNER_TEMP/actions.XXXXXX")"
+            if jq --arg sha "$GITHUB_SHA" '.base_sha = $sha' "$out/actions.json" > "$tmp" 2> /dev/null; then
+              mv "$tmp" "$out/actions.json"
+              # Only a non-empty list starts a publish job (a malformed one does, and fails there).
+              if [ "$(jq '.actions | if type == "array" then length else 1 end' "$out/actions.json" 2> /dev/null || echo 1)" != "0" ]; then
+                has_actions=true
+              else
+                echo "actions.json asks for nothing: nothing to publish."
+              fi
+            else
+              rm -f "$tmp"
+              echo "::warning::.investigation/out/actions.json is not a JSON object; nothing will be published."
+            fi
+          else
+            echo "No actions.json: nothing to publish."
+          fi
+          echo "has_actions=$has_actions" >> "$GITHUB_OUTPUT"
+
+          if [ -s "$out/summary.md" ]; then
+            limit=61440 # 60 KB
+            {
+              echo "## Source-error investigation"
+              echo
+              head -c "$limit" "$out/summary.md"
+              echo
+              if [ "$(wc -c < "$out/summary.md")" -gt "$limit" ]; then
+                echo
+                echo "_(Truncated: the full summary.md is in the investigation artifact.)_"
+              fi
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # The publish jobs' input. Hidden files (names starting with ".") are not uploaded; the
+      # path itself is fine, since only the names under it count.
+      - name: Upload the investigation
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.collect.outputs.artifact }}
+          path: .investigation/out/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  # The investigation's issues and comments. scripts/publish_investigation.py checks every entry
+  # of actions.json (format, headings, mentions, targets; one that fails is skipped and logged,
+  # never fixed up) before it writes. In pr mode, open_pr entries are left to publish-pr.
+  publish-issues:
+    needs: investigate
+    if: ${{ !cancelled() && needs.investigate.outputs.has_actions == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # One at a time across runs. Each publish job has its own group: a group holds one running
+    # and one pending job, and a third arrival would cancel the pending one.
+    concurrency:
+      group: investigation-publish-issues
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write # issues, comments and the auto-investigation label
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+
+      - name: Set up uv
+        # setup-uv no longer publishes floating major tags after v7; pinned to the v10.3.0 commit.
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Download the investigation
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.investigate.outputs.investigation_artifact }}
+          path: .investigation/out
+
+      - name: Publish issues and comments
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ needs.investigate.outputs.mode }}
+          # The run's registry (validated twice upstream): the source ids it accepts.
+          DIGEST_SOURCES: ${{ needs.investigate.outputs.sources }}
+        run: |
+          set -euo pipefail
+          uv run --frozen python scripts/publish_investigation.py --dir .investigation/out --mode "$MODE" --kind issues --sources "${DIGEST_SOURCES:-sources.yaml}"
+
+  # The investigation's fix PRs (pr mode only). The only job that can write code: it pushes
+  # nothing but auto-fix/* branches from fixes.bundle that publish_investigation.py validated
+  # (name, base, touched paths, not already on origin), never with force, and opens their PRs.
+  # `gh pr create` with GITHUB_TOKEN needs Settings > Actions > General > "Allow GitHub Actions
+  # to create and approve pull requests" to be ticked.
+  publish-pr:
+    # After publish-issues (whatever its result), which makes sure the auto-investigation label
+    # exists before this job puts it on a PR.
+    needs: [investigate, publish-issues]
+    if: ${{ !cancelled() && needs.investigate.outputs.mode == 'pr' && needs.investigate.outputs.has_actions == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: investigation-publish-pr
+      cancel-in-progress: false
+    permissions:
+      contents: write # push the validated auto-fix/* branches
+      pull-requests: write # open their PRs
+    steps:
+      # The full history, so the bundle's base commit is present. The push uses the
+      # GITHUB_TOKEN that checkout persists.
+      - name: Check out code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up uv
+        # setup-uv no longer publishes floating major tags after v7; pinned to the v10.3.0 commit.
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Download the investigation
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.investigate.outputs.investigation_artifact }}
+          path: .investigation/out
+
+      - name: Publish fix PRs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ needs.investigate.outputs.mode }}
+          DIGEST_SOURCES: ${{ needs.investigate.outputs.sources }}
+        run: |
+          set -euo pipefail
+          uv run --frozen python scripts/publish_investigation.py --dir .investigation/out --mode "$MODE" --kind pr --sources "${DIGEST_SOURCES:-sources.yaml}"
