@@ -5,8 +5,10 @@ shown lives in ``deliveries``. Claude's output is user-agnostic too (schema v7, 
 call scores every item against the whole taxonomy in topics.yaml): ``item_enrichment`` holds
 each item's description, primary group, one-line reason and the taxonomy version it was scored
 against, ``item_topic_scores`` its sparse sub-topic scores (1..3, no row = 0); since v8 also the
-Hebrew description and reason ('' for items scored before, which fall back to English). Picking items
-for a subscriber is plain code on top of those. ``issues`` is one decision per subscriber per
+Hebrew description and reason ('' for items scored before, which fall back to English); since v9
+also ``language``, the ISO 639-1 code of the language the item is written in ('' = unknown, for
+items scored before: selection treats it as English). Picking items for a subscriber is plain
+code on top of those. ``issues`` is one decision per subscriber per
 calendar period (UNIQUE profile_id + period_key): sent (with its ``sends`` row), empty (nothing to
 send) or dry-run; ``record_issue`` writes the decision, its email and its deliveries together.
 ``item_scores`` (per-profile score and reason, before v7) is kept
@@ -34,7 +36,7 @@ from digest.usage import TOKEN_FIELDS, ItemSize, SourceShare, allocate, whole_ca
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 RUN_STATUSES = frozenset({"ok", "partial", "failed"})
 RUN_MODES = frozenset({"dry-run", "preview", "send"})
@@ -253,6 +255,13 @@ _V8 = """
 ALTER TABLE item_enrichment ADD COLUMN description_he TEXT NOT NULL DEFAULT '';
 ALTER TABLE item_enrichment ADD COLUMN reason_he TEXT NOT NULL DEFAULT ''
 """
+
+# Added in schema v9: the shared call also reports the language the item is written in. Same
+# one-transaction rule (Store._migrate_v9). Rows from before get '' (unknown, read as English)
+# and are NOT scored again.
+_V9 = """
+ALTER TABLE item_enrichment ADD COLUMN language TEXT NOT NULL DEFAULT ''
+"""
 CLAUDE_USAGE_BY = frozenset({"source", "call_type", "profile", "run"})
 
 
@@ -365,6 +374,7 @@ class SharedEnrichment:
     taxonomy_version: int  # >= 1; 0 only for pre-v7 rows, see Store.get_shared
     description_he: str = ""  # Hebrew; "" when there is none (pre-v8 rows): use the English
     reason_he: str = ""
+    language: str = ""  # ISO 639-1 code of the item's language; "" = unknown (pre-v9 rows)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "scores", MappingProxyType(dict(self.scores)))
@@ -481,6 +491,11 @@ class Store:
             self._migrate_v8()
             if row is not None:
                 logger.info("migrated database schema from v%d to v8", version)
+        if version < 9:
+            # v8 -> v9: the item's language column on item_enrichment.
+            self._migrate_v9()
+            if row is not None:
+                logger.info("migrated database schema from v%d to v9", version)
         self._record_canon_version()
         return row is None
 
@@ -553,6 +568,14 @@ class Store:
             for stmt in filter(str.strip, _V8.split(";")):
                 conn.execute(stmt)
             conn.execute("UPDATE meta SET value = '8' WHERE key = 'schema_version'")
+
+    def _migrate_v9(self) -> None:
+        """Add item_enrichment.language ('' on existing rows) in one transaction (a crash leaves
+        the DB at v8 and the migration simply runs again)."""
+        with self._tx() as conn:
+            for stmt in filter(str.strip, _V9.split(";")):
+                conn.execute(stmt)
+            conn.execute("UPDATE meta SET value = '9' WHERE key = 'schema_version'")
 
     @classmethod
     def _backfill_calls(cls, conn: sqlite3.Connection, run: sqlite3.Row) -> list[ClaudeCall]:
@@ -1128,15 +1151,17 @@ class Store:
                 self._check_shared(e)
                 conn.execute(
                     "INSERT INTO item_enrichment(item_url, description, topic, model, enriched_at, "
-                    "group_id, reason, taxonomy_version, description_he, reason_he) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                    "group_id, reason, taxonomy_version, description_he, reason_he, language) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                     "ON CONFLICT(item_url) DO UPDATE SET description = excluded.description, "
                     "topic = excluded.topic, model = excluded.model, enriched_at = excluded.enriched_at, "
                     "group_id = excluded.group_id, reason = excluded.reason, "
                     "taxonomy_version = excluded.taxonomy_version, "
-                    "description_he = excluded.description_he, reason_he = excluded.reason_he",
+                    "description_he = excluded.description_he, reason_he = excluded.reason_he, "
+                    "language = excluded.language",
                     (e.item_url, e.description, e.group_label, e.model, _to_db(e.enriched_at, "enriched_at"),
-                     e.group_id, e.reason, e.taxonomy_version, e.description_he, e.reason_he),
+                     e.group_id, e.reason, e.taxonomy_version, e.description_he, e.reason_he,
+                     e.language),
                 )
                 conn.execute("DELETE FROM item_topic_scores WHERE item_url = ?", (e.item_url,))
                 conn.executemany(
@@ -1148,7 +1173,8 @@ class Store:
         """Shared Claude output of those of ``urls`` scored against taxonomy version
         ``min_taxonomy_version`` or newer, with their scores (an empty mapping when no sub-topic
         scored). ``min_taxonomy_version=0`` also returns pre-v7 rows: version 0, group_id and
-        reason '', no scores. Rows scored before v8 have description_he and reason_he ''."""
+        reason '', no scores. Rows scored before v8 have description_he and reason_he '', and
+        rows scored before v9 have language ''."""
         rows = self._select_in(
             "SELECT * FROM item_enrichment WHERE taxonomy_version >= ? AND item_url IN ({})",
             (int(min_taxonomy_version),),
@@ -1175,6 +1201,7 @@ class Store:
                 taxonomy_version=int(r["taxonomy_version"]),
                 description_he=r["description_he"] or "",
                 reason_he=r["reason_he"] or "",
+                language=r["language"] or "",
             )
             for r in rows
         }

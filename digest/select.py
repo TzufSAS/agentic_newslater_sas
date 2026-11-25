@@ -19,6 +19,12 @@ gated sources they let through (``Taxonomy.included_sources``), then records the
   shown, cut nor counted above, and NOT marked delivered, so if the subscriber later adds the
   filter group, the ones still inside the window can appear.
 
+Language: an item Claude reports as written in a language other than English (``ENGLISH``)
+qualifies only with the top score, MAX_SCORE, whatever ``min_score`` is, and otherwise counts in
+``n_below_min``. Language editions (SAS Latin America posts every article in Spanish and
+Portuguese) would otherwise reach readers as twins of one post; a truly excellent non-English
+item still gets through. An unknown language ("", e.g. scored before schema v9) counts as English.
+
 Duplicate urls among the candidates are a caller bug in principle; the first occurrence is
 kept and later ones are ignored (not counted anywhere).
 """
@@ -32,6 +38,11 @@ from digest.store import SharedEnrichment
 from digest.topics import Taxonomy
 
 MIN_SCORE, MAX_SCORE = 1, 3
+ENGLISH = "en"  # any other SharedEnrichment.language needs MAX_SCORE; "" (unknown) counts as English
+
+
+def _min_score_for(shared: SharedEnrichment, min_score: int) -> int:
+    return min_score if shared.language in ("", ENGLISH) else MAX_SCORE
 
 
 @dataclass(frozen=True)
@@ -99,7 +110,8 @@ def pick(
 
     A candidate whose source is gated (``taxonomy.gated_sources``) and not in ``sources`` (the
     subscriber's ``Subscriber.sources``) is skipped and counted in ``n_filtered``. The others
-    qualify with score >= ``min_score`` and are ranked by score desc, then newest published
+    qualify with score >= ``min_score`` (non-English items: score == MAX_SCORE, see the module
+    docstring) and are ranked by score desc, then newest published
     first (undated last), then url. Walking the ranking, an item whose source already has
     ``per_source_cap`` items shown is cut; once ``cap`` items are shown, every remaining
     qualifying item is cut. The per-source count covers shown items only.
@@ -130,7 +142,7 @@ def pick(
         if shared.item_url != item.url:
             raise ValueError(f"shared enrichment of {shared.item_url!r} paired with item {item.url!r}")
         score, group_id = subscriber_score(shared, topics, taxonomy)
-        if score < min_score or group_id is None:
+        if score < _min_score_for(shared, min_score) or group_id is None:
             n_below_min += 1
             continue
         qualifying.append(Pick(item, shared, score, group_id))

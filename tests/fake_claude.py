@@ -63,11 +63,12 @@ def request_topics(kwargs: dict) -> dict:
 def topic_scored(
     score_fn: Callable[[dict], dict[str, int]],
     group: str | Callable[[dict], str] = "ai-agents",
+    language: str = "en",
     **kw,
 ) -> Callable[[dict], Resp]:
     """Responder for the shared "describe & score" call: answers every item of the request with
     sub-topic scores from ``score_fn(item_payload)`` ({sub-topic id: 1..3}, {} for none) and
-    ``group`` (an id, or a callable(item_payload) -> id)."""
+    ``group`` (an id, or a callable(item_payload) -> id) and the item ``language`` code."""
 
     def respond(kwargs: dict) -> Resp:
         results = [
@@ -75,6 +76,7 @@ def topic_scored(
                 "id": it["id"],
                 "description": f"About {it['title']}.",
                 "description_he": f"על {it['title']}.",
+                "language": language,
                 "scores": [{"topic": t, "score": s} for t, s in score_fn(it).items()],
                 "group": group(it) if callable(group) else group,
                 "reason": f"Why {it['title']}",

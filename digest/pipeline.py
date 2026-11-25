@@ -162,6 +162,7 @@ def _shared_rows(
             taxonomy_version=taxonomy.version,
             description_he=r.description_he,
             reason_he=r.reason_he,
+            language=r.language,
         )
     return rows
 
@@ -225,7 +226,7 @@ def _score_backlog(
     save_debug(f"scores-{now:%Y%m%dT%H%M%S}.json", [
         {"title": titles[u][0], "source": titles[u][1], "url": u, "group": r.group_id,
          "scores": dict(r.scores), "reason": r.reason, "description": r.description,
-         "reason_he": r.reason_he, "description_he": r.description_he}
+         "reason_he": r.reason_he, "description_he": r.description_he, "language": r.language}
         for u, r in rows.items()
     ])
     try:
