@@ -265,7 +265,7 @@ def meta(s: Store, key: str) -> str | None:
 
 
 def test_new_db_is_current_with_deliveries_and_canon_version(store):
-    assert SCHEMA_VERSION == 8
+    assert SCHEMA_VERSION == 9
     assert meta(store, "schema_version") == str(SCHEMA_VERSION)
     assert meta(store, "canon_version") == str(CANON_VERSION)
     tables = {r[0] for r in store._conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -898,6 +898,7 @@ from digest.store import Enrichment, SendRecord, SharedEnrichment  # noqa: E402
 V5_URLS = [f"https://e.com/{k}" for k in ("b1", "b2", "y1", "old", "n1", "y2")]  # all enriched pre-v7
 LEGACY_COLUMNS = ["item_url", "description", "topic", "model", "enriched_at"]
 HEBREW_COLUMNS = ["description_he", "reason_he"]  # schema v8
+LANGUAGE_COLUMNS = ["language"]  # schema v9
 
 
 def _v6_db(path) -> None:
@@ -936,7 +937,8 @@ def test_migrates_v6_db_to_v7(tmp_path, caplog):
         assert "from v6 to v7 (6 enriched item(s) to be scored again)" in caplog.text
         assert "to v6" not in caplog.text
         cols = {r["name"]: r for r in s._conn.execute("PRAGMA table_info(item_enrichment)")}
-        assert list(cols) == LEGACY_COLUMNS + ["group_id", "reason", "taxonomy_version", *HEBREW_COLUMNS]
+        assert list(cols) == LEGACY_COLUMNS + ["group_id", "reason", "taxonomy_version", *HEBREW_COLUMNS,
+                                        *LANGUAGE_COLUMNS]
         assert (cols["taxonomy_version"]["notnull"], cols["taxonomy_version"]["dflt_value"]) == (1, "0")
         # pre-v7 rows: not scored against any taxonomy yet
         assert [tuple(r) for r in s._conn.execute(
@@ -965,6 +967,7 @@ def test_v5_db_to_v7_backfills_like_v6_did(tmp_path, monkeypatch):
     _v5_db(tmp_path / "b.db")
     monkeypatch.setattr(Store, "_migrate_v7", lambda self: 0)  # a: stop at v6, as the v6 code did
     monkeypatch.setattr(Store, "_migrate_v8", lambda self: None)
+    monkeypatch.setattr(Store, "_migrate_v9", lambda self: None)
     with Store(tmp_path / "a.db") as s:
         assert meta(s, "schema_version") == "6"
         at_v6 = usage_dump(s)
@@ -1169,10 +1172,10 @@ def test_migrates_v7_db_to_v8_without_scoring_again(tmp_path, caplog):
     with caplog.at_level(logging.INFO):
         s = Store(path)
     with s:
-        assert meta(s, "schema_version") == "8"
+        assert meta(s, "schema_version") == str(SCHEMA_VERSION)
         assert "migrated database schema from v7 to v8" in caplog.text and "to v7" not in caplog.text
         cols = {r["name"]: r for r in s._conn.execute("PRAGMA table_info(item_enrichment)")}
-        assert list(cols)[-2:] == HEBREW_COLUMNS
+        assert list(cols)[-3:] == HEBREW_COLUMNS + LANGUAGE_COLUMNS
         assert all((cols[c]["notnull"], cols[c]["dflt_value"]) == (1, "''") for c in HEBREW_COLUMNS)
         # the scored item keeps everything, has no Hebrew, and is NOT scored again
         b1 = s.get_shared(V5_URLS)["https://e.com/b1"]
@@ -1186,7 +1189,7 @@ def test_migrates_v7_db_to_v8_without_scoring_again(tmp_path, caplog):
             b1, description_he="תיאור", reason_he="סיבה")
     caplog.clear()
     with caplog.at_level(logging.INFO), Store(path) as s:  # reopening is a no-op
-        assert "migrated" not in caplog.text and meta(s, "schema_version") == "8"
+        assert "migrated" not in caplog.text and meta(s, "schema_version") == str(SCHEMA_VERSION)
         assert s._conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 
 
@@ -1206,7 +1209,7 @@ def test_v8_migration_is_all_or_nothing(tmp_path, monkeypatch):
         conn.close()
     monkeypatch.undo()
     with Store(path) as s:  # and the migration simply runs again
-        assert meta(s, "schema_version") == "8"
+        assert meta(s, "schema_version") == str(SCHEMA_VERSION)
 
 
 def test_new_and_migrated_v8_schemas_are_identical(tmp_path):
@@ -1599,3 +1602,60 @@ def test_collected_on_validates_datetimes(store):
         store.collected_on(D0, datetime(2026, 10, 26))
     with pytest.raises(ValueError, match="before start"):
         store.collected_on(D1, D0)
+
+
+# ---------------------------------------------------------------- schema v9: item language
+
+
+def _v8_db(path) -> None:
+    """A database as the v8 code left it: the v7 one migrated, with one item carrying Hebrew."""
+    from digest import store as store_mod
+
+    _v7_db(path)
+    conn = sqlite3.connect(path)
+    conn.executescript(store_mod._V8 + """;
+        UPDATE item_enrichment SET description_he = 'תיאור' WHERE item_url = 'https://e.com/b1';
+        UPDATE meta SET value = '8' WHERE key = 'schema_version';
+    """)
+    conn.close()
+
+
+def test_migrates_v8_db_to_v9_keeping_rows_with_unknown_language(tmp_path, caplog):
+    path = tmp_path / "digest.db"
+    _v8_db(path)
+    with caplog.at_level(logging.INFO):
+        s = Store(path)
+    with s:
+        assert meta(s, "schema_version") == str(SCHEMA_VERSION)
+        assert "migrated database schema from v8 to v9" in caplog.text and "to v8" not in caplog.text
+        cols = {r["name"]: r for r in s._conn.execute("PRAGMA table_info(item_enrichment)")}
+        assert list(cols)[-1:] == LANGUAGE_COLUMNS
+        assert (cols["language"]["notnull"], cols["language"]["dflt_value"]) == (1, "''")
+        b1 = s.get_shared(V5_URLS)["https://e.com/b1"]
+        assert (b1.description_he, b1.reason_he, b1.language) == ("תיאור", "", "")
+        assert (b1.group_id, dict(b1.scores)) == ("ai-agents", {"sas-ram": 3})
+        assert "https://e.com/b1" not in {i.url for i in s.items_needing_enrichment(T0, 1)}  # not scored again
+        s.save_shared_enrichment([replace(b1, language="es")])
+        assert s.get_shared(["https://e.com/b1"])["https://e.com/b1"].language == "es"
+    caplog.clear()
+    with caplog.at_level(logging.INFO), Store(path) as s:  # reopening is a no-op
+        assert "migrated" not in caplog.text and meta(s, "schema_version") == str(SCHEMA_VERSION)
+
+
+def test_new_and_migrated_v9_schemas_are_identical(tmp_path):
+    _v8_db(tmp_path / "old.db")
+    Store(tmp_path / "old.db").close()
+    Store(tmp_path / "new.db").close()
+    assert schema_of(tmp_path / "old.db") == schema_of(tmp_path / "new.db")
+
+
+def test_language_round_trips_and_defaults_to_empty(store):
+    r = store.start_run(T0, dry_run=False)
+    store.add_items(r, [item(1), item(2)], T0)
+    u1, u2 = item(1).url, item(2).url
+    es = shared(1, language="es")
+    store.save_shared_enrichment([es, shared(2)])
+    got = store.get_shared([u1, u2])
+    assert got[u1] == es and (got[u1].language, got[u2].language) == ("es", "")
+    store.save_shared_enrichment([shared(1)])  # saving again replaces it
+    assert store.get_shared([u1])[u1].language == ""

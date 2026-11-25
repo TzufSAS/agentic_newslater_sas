@@ -35,10 +35,11 @@ TAXONOMY = Taxonomy(
 ALL = frozenset(TAXONOMY.topic_ids)
 
 
-def shared(url: str, scores: dict[str, int], group: str = "ai-agents") -> SharedEnrichment:
+def shared(url: str, scores: dict[str, int], group: str = "ai-agents", language: str = "") -> SharedEnrichment:
     return SharedEnrichment(
         item_url=url, description=f"About {url}.", group_id=group, group_label=group, reason="Because.",
         scores=scores, model="claude-haiku-5-5", enriched_at=T0, taxonomy_version=TAXONOMY.version,
+        language=language,
     )
 
 
@@ -334,3 +335,48 @@ def test_without_gated_sources_nothing_is_filtered():
 def test_sources_given_as_a_string_is_rejected():
     with pytest.raises(TypeError, match="sources"):
         gated([cand("commit", 3, source="gh")], sources="gh")  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------- language: non-English needs the top score
+
+SASLA = "https://blogs.sas.com/content/sasla/2026/11/24/"
+
+
+def lang_cand(url: str, title: str, score: int, language: str):
+    it = RawItem(url, title, "sas-blogs", T0)
+    return it, shared(url, {"genai-llms": score}, language=language)
+
+
+def _picks(cands, min_score):
+    return pick(cands, ALL, TAXONOMY, cap=10, per_source_cap=10, min_score=min_score)
+
+
+def test_language_twins_of_one_post_are_not_shown_at_daily_min_score():
+    # 2026-11-24: SAS Latin America posts every article in Spanish and Portuguese; both scored 1
+    es = lang_cand(SASLA + "de-los-datos-a-la-accion-con-marketing-decisioning",
+                   "De los datos a la acción: Cómo elegir la mejor experiencia para cada cliente con SAS 360 "
+                   "Marketing Decisioning", 1, "es")
+    pt = lang_cand(SASLA + "dos-dados-a-acao-com-o-sas-360-marketing-decisioning",
+                   "Dos dados à ação Como escolher a melhor experiência para cada cliente com o SAS 360 "
+                   "Marketing Decisioning", 1, "pt")
+    sel = _picks([es, pt], min_score=1)
+    assert sel.shown == () and sel.cut == () and sel.n_below_min == 2
+
+
+def test_a_non_english_item_with_the_top_score_is_shown():
+    sel = _picks([lang_cand("https://e.com/es", "es", 3, "es"), lang_cand("https://e.com/pt", "pt", 2, "pt")],
+                 min_score=1)
+    assert names(p.item.url for p in sel.shown) == ["es"] and sel.n_below_min == 1
+
+
+def test_a_score_2_non_english_item_is_not_shown_at_min_score_2_either():
+    sel = _picks([lang_cand("https://e.com/ja", "ja", 2, "ja"), lang_cand("https://e.com/en", "en", 2, "en")],
+                 min_score=2)
+    assert names(p.item.url for p in sel.shown) == ["en"] and sel.n_below_min == 1
+
+
+@pytest.mark.parametrize("language", ["", "en"])
+def test_unknown_and_english_items_keep_the_min_score(language):
+    sel = _picks([lang_cand("https://e.com/x", "x", 1, language)], min_score=1)
+    assert names(p.item.url for p in sel.shown) == ["x"] and sel.n_below_min == 0
+    assert _picks([lang_cand("https://e.com/x", "x", 1, language)], min_score=2).n_below_min == 1

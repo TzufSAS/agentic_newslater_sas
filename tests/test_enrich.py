@@ -117,8 +117,10 @@ def test_schema_uses_only_supported_keywords():
     assert objects == 3  # top level, entry, score
     entry = schema["properties"]["results"]["items"]["properties"]
     # generation order: each Hebrew text right after its English one
-    assert list(entry) == ["id", "description", "description_he", "scores", "group", "reason", "reason_he"]
-    assert entry["description_he"] == entry["reason_he"] == {"type": "string"}
+    assert list(entry) == ["id", "description", "description_he", "language", "scores", "group", "reason",
+                           "reason_he"]
+    assert entry["description_he"] == entry["reason_he"] == entry["language"] == {"type": "string"}
+    assert "language" in schema["properties"]["results"]["items"]["required"]
     assert entry["id"]["enum"] == ["i1", "i2"]
     assert entry["group"]["enum"] == ["ai-agents", "ml", "other"]
     score = entry["scores"]["items"]["properties"]
@@ -199,7 +201,8 @@ def test_request_shape_and_untrusted_snippet_stays_encoded():
     assert user.startswith(f"<guidance>\n{GUIDANCE}\n</guidance>\n")  # guidance stripped
     assert "Return each of the 2 ids" in user[end:]
     assert '"scores"' in user[end:] and '"group"' in user[end:]
-    assert '"description_he"' in user[end:] and '"reason_he"' in user[end:]
+    assert '"description_he"' in user[end:] and '"reason_he"' in user[end:] and '"language"' in user[end:]
+    assert "<language_rules>" in kwargs["system"]
 
     # the payload decodes back to the original strings
     payload = request_items(kwargs)
@@ -273,7 +276,7 @@ def test_enrich_sends_one_call_with_model_and_returns_results():
     a, b = r.items[URL1], r.items[URL2]
     assert a == ItemEnrichment(url=URL1, description="About Title 1.", group="ai-agents", reason="Why Title 1",
                                scores={"sas-ram": 1, "agent-frameworks": 3}, model="claude-haiku-5-5",
-                               description_he="על Title 1.", reason_he="למה Title 1")
+                               description_he="על Title 1.", reason_he="למה Title 1", language="en")
     assert list(a.scores) == ["sas-ram", "agent-frameworks"]  # taxonomy order, not answer order
     assert (b.group, dict(b.scores)) == ("ml", {"mlops": 2})
     call = r.calls[0]
@@ -338,6 +341,22 @@ def test_hebrew_fields_are_cleaned_and_limited_like_the_english():
     assert (three.description_he, three.reason_he) == ("", "")
     assert (four.description_he, four.reason_he) == ("", "")
     assert four.description == "A description."  # the English is unaffected
+
+
+def test_language_is_normalised_and_a_bad_one_is_empty_without_dropping_the_entry(caplog):
+    payload = {"results": [
+        result("i1", language="ES "),
+        result("i2", language="spanish"),
+        result("i3", language=3),
+        result("i4"),  # missing
+        result("i5", language="é1"),
+    ]}
+    with caplog.at_level(logging.WARNING):
+        r = run([item(n) for n in range(1, 6)], FakeClient(text_resp(payload)))
+    assert r.ok
+    assert [r.items[f"https://example.com/{n}"].language for n in range(1, 6)] == ["es", "", "", "", ""]
+    assert r.items[URL2].description == "A description."
+    assert "not a two-letter code" in caplog.text
 
 
 def test_a_mistyped_hebrew_field_is_missing_but_the_entry_is_kept(caplog):

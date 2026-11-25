@@ -67,6 +67,10 @@ source fails (shown as an alert in the digest) and the others still run.
   welcome 8/3/2/7d. An empty daily issue is not sent (recorded `empty`); an empty weekly/monthly/welcome issue is
   sent. Items Claude could not score yet are never shown; if nothing else is left the subscriber waits for a later
   run.
+- **Language**: the shared Claude call also reports the language each item is written in (ISO 639-1 code,
+  `item_enrichment.language`). A non-English item is shown only when its score is 3, whatever the min score; this
+  keeps the language editions of one post (SAS Latin America posts every article in Spanish and Portuguese) out
+  of issues. An unknown language (items scored before schema v9) counts as English.
 
 ## Run locally
 
