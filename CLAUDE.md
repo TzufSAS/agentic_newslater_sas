@@ -36,6 +36,8 @@ Tests for each live in `tests/test_<module>.py`, with fixtures under `tests/fixt
   and `degraded` alerts it also builds an `ErrorRecord`.
 - `run --errors-json out/errors.json` writes those records. When there are any, the workflow's
   `investigate` job runs the `investigate-source-errors` skill (`.claude/skills/`) on them.
+  The agent has no `gh`: it reads earlier issues and PRs from `.investigation/history.json`
+  (`scripts/investigation_history.py`), which keeps only text by trusted authors (the repo is public).
 
 ## Commands
 - Tests: `uv run --frozen pytest -q`. Tests never touch the network or real SMTP; `tests/conftest.py`

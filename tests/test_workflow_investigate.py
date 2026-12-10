@@ -177,6 +177,23 @@ def test_common_allow_list_cannot_edit_commit_or_write_to_github(jobs):
         assert not any(word in r for r in allow), word
 
 
+
+def test_the_agent_has_no_gh_and_reads_a_filtered_history(jobs):
+    """Public repo: anyone can comment on an issue. The agent gets no `gh`; a step before it saves the
+    earlier issues and PRs with only trusted authors' text, using the read-only token and no secret."""
+    for name in ("TOOLS_ALLOW_COMMON", "TOOLS_ALLOW_PR"):
+        assert not any(r.startswith("Bash(gh") for r in _tools(jobs, name)), name
+    assert "Bash(gh *)" in _tools(jobs, "TOOLS_DENY_COMMON")
+    inv = jobs["investigate"]
+    names = [s.get("name") for s in inv["steps"]]
+    assert names.index("Prepare the investigation folders") < names.index("Collect earlier investigations") \
+        < names.index("Investigate")
+    step = _step(inv, "Collect earlier investigations")
+    assert "scripts/investigation_history.py" in step["run"] and ".investigation/history.json" in step["run"]
+    assert step["env"] == {"GH_TOKEN": "${{ github.token }}"}
+    assert "continue-on-error" not in step  # no history -> no agent (it would open duplicates)
+    assert inv["permissions"] == {"contents": "read", "issues": "read", "pull-requests": "read"}
+
 def test_pr_allow_list_has_no_push(jobs):
     allow_pr = _tools(jobs, "TOOLS_ALLOW_PR")
     assert "Edit" in allow_pr and "Bash(git commit *)" in allow_pr
