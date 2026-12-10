@@ -284,8 +284,13 @@ with `-f investigate=true`. The flow:
    - It reproduces each error with `digest fetch`, classifies it (transient, external, config or
      code bug), and writes its requests to `.investigation/out/actions.json`.
    - The job has no write access to GitHub: its token is read-only. No email, Firebase or digest
-     secrets are present, and `DIGEST_DRY_RUN=1` is set. Web tools, `curl`, `gh api` and `git push`
-     are denied.
+     secrets are present, and `DIGEST_DRY_RUN=1` is set. Web tools, `curl`, every `gh` command and
+     `git push` are denied.
+   - The agent learns about earlier work from `.investigation/history.json`, which the step
+     "Collect earlier investigations" (`scripts/investigation_history.py`) writes before it starts:
+     the open `auto-investigation` issues and PRs, with only text by people with write access and
+     by `github-actions[bot]`. The repository is public, so anyone can comment on an issue; such
+     comments never reach the agent (the file only counts them).
    - First, "Check the investigator key" makes one agent-sized request with that key and model. A key that
      can't be used (invalid, no credit, no model access) stops the job there with the API's error.
      When the agent itself fails, "Why the agent stopped" prints its final error.

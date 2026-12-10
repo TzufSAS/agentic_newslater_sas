@@ -436,13 +436,16 @@ jobs:
       #   report: allowed ALLOW_COMMON;            denied DENY_COMMON + DENY_REPORT
       #   pr:     allowed ALLOW_COMMON + ALLOW_PR; denied DENY_COMMON
       # ALLOW_COMMON: read the code, reproduce with `digest fetch`, run the tests, read the git
-      # history and the investigator's issues and PRs; write only in .investigation/.
-      TOOLS_ALLOW_COMMON: "Read,Glob,Grep,Bash(uv run --frozen python -m digest fetch *),Bash(uv run --frozen pytest *),Bash(git status*),Bash(git diff *),Bash(git log *),Bash(git show *),Bash(sleep *),Bash(jq *),Bash(gh issue list *),Bash(gh issue view *),Bash(gh pr list *),Bash(gh pr view *),Edit(./.investigation/**)"
+      # history; write only in .investigation/. No `gh` at all: the earlier issues and PRs come
+      # from .investigation/history.json ("Collect earlier investigations"), which holds only text
+      # by people with write access and the workflow's bot. The repository is public, and anyone
+      # can comment on an issue.
+      TOOLS_ALLOW_COMMON: "Read,Glob,Grep,Bash(uv run --frozen python -m digest fetch *),Bash(uv run --frozen pytest *),Bash(git status*),Bash(git diff *),Bash(git log *),Bash(git show *),Bash(sleep *),Bash(jq *),Edit(./.investigation/**)"
       # ALLOW_PR: edit the code and commit the fix on a local auto-fix/* branch.
       TOOLS_ALLOW_PR: "Edit,Bash(git switch *),Bash(git add *),Bash(git commit *)"
-      # DENY_COMMON: no web and no raw API calls, never push, never `digest run` (it can send),
+      # DENY_COMMON: no web, no `gh` (see ALLOW_COMMON) and no raw API calls, never push, never `digest run` (it can send),
       # and never the workflows, Claude's own config or the dependencies.
-      TOOLS_DENY_COMMON: "WebFetch,WebSearch,Bash(curl *),Bash(wget *),Bash(gh api *),Bash(git push *),Bash(uv run python -m digest run *),Bash(uv run --frozen python -m digest run *),Edit(./.github/**),Edit(./.claude/**),Edit(./CLAUDE.md),Edit(./.gitmodules),Edit(./pyproject.toml),Edit(./uv.lock)"
+      TOOLS_DENY_COMMON: "WebFetch,WebSearch,Bash(curl *),Bash(wget *),Bash(gh *),Bash(gh api *),Bash(git push *),Bash(uv run python -m digest run *),Bash(uv run --frozen python -m digest run *),Edit(./.github/**),Edit(./.claude/**),Edit(./CLAUDE.md),Edit(./.gitmodules),Edit(./pyproject.toml),Edit(./uv.lock)"
       # DENY_REPORT: report mode commits nothing.
       TOOLS_DENY_REPORT: "Bash(git commit *),Bash(git add *)"
 
@@ -570,6 +573,16 @@ jobs:
       - name: Prepare the investigation folders
         run: mkdir -p .investigation/out .investigation/dump
 
+      # The investigator's earlier work (open auto-investigation issues and PRs) for the agent,
+      # with only text by people with write access and by github-actions[bot]: comments by anyone
+      # else are left out (the file says how many). The agent has no `gh`, so this file is all it
+      # sees of GitHub. A failure stops the job before the agent runs: without the history it
+      # would open duplicate issues. The log gets counts only.
+      - name: Collect earlier investigations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run --frozen python scripts/investigation_history.py --repo "$GITHUB_REPOSITORY" --out .investigation/history.json
+
       # With CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1, Claude Code runs the agent's Bash commands in
       # their own PID namespace, so code they run (pytest, a fetcher) can't read the Claude
       # process's environment, with the Anthropic key in it, through /proc. That needs bubblewrap
@@ -638,8 +651,8 @@ jobs:
         uses: anthropics/claude-code-action@v1
         env:
           # Strips the Anthropic key (and other credentials) from the environment of the
-          # agent's Bash subprocesses; Claude Code itself keeps it for its API calls. GitHub
-          # tokens stay, so `gh issue list` works with this job's read-only token.
+          # agent's Bash subprocesses; Claude Code itself keeps it for its API calls. The job's
+          # GitHub token is read-only, and the agent has no `gh` tool anyway.
           CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
         with:
           anthropic_api_key: ${{ secrets.FIXER_ANTHROPIC_API_KEY }}
